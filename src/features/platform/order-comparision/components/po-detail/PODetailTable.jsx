@@ -206,7 +206,7 @@ function GroupedPdfDescription({ line, description }) {
         return (
           <div className="pdt-grouped-item" key={`${line.id ?? 'group'}-${index}`}>
             <div className="pdt-grouped-item-header">
-              <span>PDF Item {index + 1}</span>
+              <span>Vendor Item {index + 1}</span>
               {lineNumber && <span>Line {lineNumber}</span>}
               {quantity && <span>Qty {quantity}</span>}
               {itemId && <span>{itemId}</span>}
@@ -224,7 +224,7 @@ function DescriptionCell({ line, type }) {
     ? line.vendorDescription?.description
     : line.poDescription;
   const itemId = type === 'pdf' ? line.vendorDescription?.itemId : null;
-  const emptyText = type === 'pdf' ? 'No PDF line found' : 'No QB line found';
+  const emptyText = type === 'pdf' ? 'No Vendor line found' : 'No QB line found';
 
   return (
     <td className={`pdt-description ${type === 'pdf' ? 'pdt-description--vendor' : ''}`}>
@@ -368,15 +368,15 @@ export default function PODetailTable({
               {/* <th>AI Match</th> */}
               <th>Issue Type</th>
               {/* <th>Item</th> */}
-              <th>PDF Line</th>
+              <th>Vendor Line</th>
               <th>QB Line</th>
-              <th>PDF Qty</th>
+              <th>Vendor Qty</th>
               <th>QB Qty</th>
-              <th>PDF Description</th>
+              <th>Vendor Description</th>
               <th>QB Description</th>
-              <th>PDF Unit</th>
+              <th>Vendor Unit</th>
               <th>QB Rate</th>
-              <th>PDF Total</th>
+              <th>Vendor Total</th>
               <th>QB Total</th>
               <th>Variance</th>
               <th>Req. Date</th>
