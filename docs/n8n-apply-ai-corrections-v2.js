@@ -7,6 +7,20 @@ const binary = item.binary || {};
 
 const MONEY_TOL = 0.05;
 const QTY_TOL = 0.0001;
+const ACTUAL_DIMENSION_TOL_INCHES = 1 / 32;
+
+// Must stay in sync with COMPARISON_FIELDS in "Reconcile PDF vs QB V2".
+const COMPARISON_FIELDS = [
+  { field: 'hand', discrepancy_class: 'HANDING MISMATCH' },
+  { field: 'width', numeric: true, discrepancy_class: 'DIMENSION MISMATCH' },
+  { field: 'actual_height', numeric: true, discrepancy_class: 'DIMENSION MISMATCH' },
+  { field: 'thickness', discrepancy_class: 'DIMENSION MISMATCH' },
+  { field: 'core', discrepancy_class: 'CORE TYPE MISMATCH' },
+  { field: 'material', discrepancy_class: 'MATERIAL MISMATCH' },
+  { field: 'bore_prep', discrepancy_class: 'BORE PREPARATION MISMATCH' },
+  { field: 'slat_direction', discrepancy_class: 'LOUVER ORIENTATION MISMATCH' },
+  { field: 'door_model', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+];
 
 function hasValue(value) {
   return value !== null && value !== undefined && value !== '';
@@ -629,6 +643,60 @@ function mismatchTypeFromNumbers(common) {
   return null;
 }
 
+function lineAttributes(side, lineRef) {
+  return data.line_attributes?.[side]?.[lineKey(lineRef)] ?? null;
+}
+
+function attributeConflicts(pdfAllocations, qbAllocations, correction) {
+  // Bundles and grouped corrections are validated by their own rules.
+  if (pdfAllocations.length !== 1 || qbAllocations.length !== 1) return [];
+  if (correctionLooksLikeAllowedBundle(correction)) return [];
+
+  const pdfAttributes = lineAttributes('pdf', pdfAllocations[0].line);
+  const qbAttributes = lineAttributes('qb', qbAllocations[0].line);
+
+  if (!pdfAttributes || !qbAttributes) return [];
+
+  const conflicts = [];
+
+  for (const spec of COMPARISON_FIELDS) {
+    const pdfValue = pdfAttributes[spec.field];
+    const qbValue = qbAttributes[spec.field];
+
+    if (!hasValue(pdfValue) || !hasValue(qbValue)) continue;
+
+    const differs = spec.numeric
+      ? Math.abs(Number(pdfValue) - Number(qbValue)) > ACTUAL_DIMENSION_TOL_INCHES
+      : String(pdfValue) !== String(qbValue);
+
+    if (differs) {
+      conflicts.push({
+        field: spec.field,
+        pdf_value: pdfAttributes.display?.[spec.field] ?? pdfValue,
+        qb_value: qbAttributes.display?.[spec.field] ?? qbValue,
+        discrepancy_class: spec.discrepancy_class,
+      });
+    }
+  }
+
+  return conflicts;
+}
+
+function buildAttributeConflictLine(correction, conflicts, pdfAllocations, qbAllocations) {
+  const details = conflicts.map((conflict) => (
+    `${conflict.discrepancy_class}: ${conflict.field} differs (Vendor=${conflict.pdf_value}, QuickBooks=${conflict.qb_value}).`
+  )).join(' ');
+  const line = buildMismatchLine(correction, 'DESCRIPTION_MISMATCH', pdfAllocations, qbAllocations);
+
+  return {
+    ...line,
+    match_rule: 'DETERMINISTIC_ATTRIBUTE_GUARD',
+    description_differences: conflicts,
+    discrepancy_classes: [...new Set(conflicts.map((conflict) => conflict.discrepancy_class))],
+    message: `AI suggested these lines are the same product, but attributes stated on both sides conflict. ${details}`,
+  };
+}
+
 function shouldDowngradeAiMatch(matchLine) {
   if (isBundleMatch(matchLine)) return null;
   return mismatchTypeFromNumbers(matchLine);
@@ -701,6 +769,24 @@ for (const correction of corrections) {
       ...correction,
       skipped_reason: 'Missing pdf_line or qb_line references.',
     });
+    continue;
+  }
+
+  const conflicts = attributeConflicts(pdfAllocations, qbAllocations, correction);
+
+  if (conflicts.length > 0) {
+    // AI similarity never overrides conflicting product attributes.
+    const conflictLine = buildAttributeConflictLine(correction, conflicts, pdfAllocations, qbAllocations);
+
+    appliedDiscrepancies.push(conflictLine);
+    appliedCorrections.push({
+      status: correction.status,
+      applied_as: 'DESCRIPTION_MISMATCH',
+      pdf_line: correction.pdf_line,
+      qb_line: correction.qb_line,
+      reason: conflictLine.message,
+    });
+    markResolved(correction, usedPdfLines, usedQbLines, pdfAllocations, usedPdfQty);
     continue;
   }
 

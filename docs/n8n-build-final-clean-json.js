@@ -204,7 +204,10 @@ function cleanComparisonLine(line) {
       field: difference.field,
       pdf_value: difference.pdf_value,
       qb_value: difference.qb_value,
+      discrepancy_class: difference.discrepancy_class,
     })),
+    discrepancy_classes: compactArray(line.discrepancy_classes),
+    price_missing: line.price_missing === true ? true : undefined,
 
     match_score: isMatched ? line.match_score : undefined,
     match_similarity: isMatched ? line.match_similarity : undefined,
@@ -265,6 +268,7 @@ const summary = compactObject({
   qty_mismatches_count: discrepancies.filter((line) => String(line.type || '').includes('QTY')).length,
   price_mismatches_count: discrepancies.filter((line) => String(line.type || '').includes('PRICE')).length,
   description_mismatches_count: discrepancies.filter((line) => line.type === 'DESCRIPTION_MISMATCH').length,
+  requires_confirmation_count: discrepancies.filter((line) => line.type === 'REQUIRES_CONFIRMATION').length,
   pdf_not_in_qb: discrepancies.filter((line) => line.type === 'LINE_NOT_FOUND_IN_QB').length,
   qb_not_in_pdf: discrepancies.filter((line) => line.type === 'LINE_NOT_FOUND_IN_PDF').length,
   bundle_matches_count: matchedLines.filter((line) => (
@@ -298,6 +302,8 @@ return [{
     po_number: data.po_number,
     supplier: data.supplier,
     vendor_name: data.supplier,
+    vendor_key: data.vendor_key,
+    vendor_canonical_name: data.vendor_canonical_name,
     job: data.job,
     phaseLots: data.phaseLots,
     required_date: data.required_date,

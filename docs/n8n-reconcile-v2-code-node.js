@@ -8,6 +8,19 @@ const qbData = input.qbData || {};
 const MONEY_TOL = 0.05;
 const QTY_TOL = 0.0001;
 const DIMENSION_TOL_INCHES = 0.125;
+const ACTUAL_DIMENSION_TOL_INCHES = 1 / 32;
+const DOOR_CATEGORIES = new Set(['INTERIOR_DOOR', 'ENTRY_UNIT']);
+const OPENING_CATEGORIES = new Set(['INTERIOR_DOOR', 'ENTRY_UNIT', 'PREFIT_JAMB', 'CASED_OPENING']);
+const VENDOR_PROFILES = [
+  { key: 'EL_AND_EL', name: 'EL & EL Wood Products', pattern: /\bEL\s*(?:&|AND)\s*EL\b/ },
+  { key: 'WOODGRAIN', name: 'Woodgrain', pattern: /\bWOODGRAIN\b/ },
+  { key: 'OREPAC', name: 'OrePac', pattern: /\bORE\s*PAC\b/ },
+  { key: 'TM_COBB', name: 'TM Cobb', pattern: /\bT\s*\.?\s*M\s*\.?\s*COBB\b/ },
+  { key: 'HALEY', name: 'Haley Bros.', pattern: /\bHALEY\b/ },
+  { key: 'ABS', name: 'American Building Supply', pattern: /\bAMERICAN\s+BUILDING\s+SUPPLY\b|^ABS$/ },
+  { key: 'BANNER', name: 'Banner Solutions', pattern: /\bBANNER\b/ },
+  { key: 'TOP_NOTCH', name: 'Top Notch Distributors', pattern: /\bTOP\s*NOTCH\b/ },
+];
 
 function toNumber(value) {
   const n = Number(String(value ?? '').replace(/[^0-9.-]/g, ''));
@@ -16,6 +29,18 @@ function toNumber(value) {
 
 function roundMoney(value) {
   return Math.round(toNumber(value) * 100) / 100;
+}
+
+function parseOptionalNumber(value) {
+  if (value === null || value === undefined) return null;
+
+  const digits = String(value).trim().replace(/[^0-9.-]/g, '');
+
+  if (!digits) return null;
+
+  const n = Number(digits);
+
+  return Number.isFinite(n) ? n : null;
 }
 
 function moneyMatch(a, b, tolerance = MONEY_TOL) {
@@ -142,6 +167,93 @@ function normalizeNominalHeight(totalInches) {
   if (totalInches >= 95 && totalInches <= 96.25) return '8-0';
 
   return formatDimensionFromInches(totalInches);
+}
+
+function isStandardNominalHeight(totalInches) {
+  return (
+    Number.isFinite(totalInches) &&
+    (Math.abs(totalInches - 80) < 0.01 || Math.abs(totalInches - 96) < 0.01)
+  );
+}
+
+function formatFeetInches(totalInches) {
+  const formatted = formatDimensionFromInches(totalInches);
+
+  if (!formatted) return null;
+
+  const match = formatted.match(/^(\d+)-(.+)$/);
+
+  return match ? `${match[1]}' ${match[2]}"` : formatted;
+}
+
+function extractCarpetCutInches(description) {
+  const value = cleanText(description)
+    .replace(/[′]/g, "'")
+    .replace(/[″]/g, '"');
+  const match = value.match(
+    /\bCARPET\s*CUT\s*,?\s*(?:DIMENSION\s*:?\s*)?(\d{1,2})\s*(?:'|\/|-)\s*(\d{1,2})(?:\s*-\s*(\d+\/\d+)|\s+(\d+\/\d+))?/
+  );
+
+  if (!match) return null;
+
+  const feet = Number(match[1]);
+  const inches = Number(match[2]);
+
+  if (feet < 5 || feet > 9 || inches > 11) return null;
+
+  return feet * 12 + inches + parseFraction(match[3] || match[4] || '');
+}
+
+function stripHandingPhrases(value) {
+  return value
+    .replace(/\b(?:LH|RH|LHNB|RHNB|LEFT\s+HAND|RIGHT\s+HAND)\s+(?:WOOD|METAL|STEEL)(?:\s+ACTIVE)?\b/g, ' ')
+    .replace(/\b(?:WOOD|METAL|STEEL)\s+(?:HAND(?:ING|LING|ED)?|ACTIVE)\b/g, ' ');
+}
+
+function singleFound(found) {
+  return found.size === 1 ? [...found][0] : null;
+}
+
+function extractComparisonMaterial(description) {
+  const value = stripHandingPhrases(cleanText(description));
+  const found = new Set();
+
+  if (/\bMDF\b/.test(value)) found.add('MDF');
+  if (/\bPINE\b/.test(value)) found.add('PINE');
+  if (/\bFIBERGLASS\b|\bFIBER\s*GLASS\b/.test(value)) found.add('FIBERGLASS');
+  if (/\bSTEEL\b/.test(value)) found.add('STEEL');
+
+  return singleFound(found);
+}
+
+function extractBorePrep(description) {
+  const value = cleanText(description);
+  const found = new Set();
+
+  if (/(^|[^A-Z0-9])N\/B([^A-Z0-9]|$)|\bNB\b|\bNO\s+BORE\b|\b(?:RH|LH)NB\b/.test(value)) {
+    found.add('NO_BORE');
+  }
+
+  if (/(^|[^A-Z0-9])S\/B([^A-Z0-9]|$)|\bSB\b|\bSINGLE\s+BORE\b/.test(value)) {
+    found.add('SINGLE_BORE');
+  }
+
+  if (/(^|[^A-Z0-9])D\/B([^A-Z0-9]|$)|\bDB\b|\bDBL\s+BORE\b|\bDOUBLE\s+BORE\b/.test(value)) {
+    found.add('DOUBLE_BORE');
+  }
+
+  return singleFound(found);
+}
+
+function extractSlatDirection(description) {
+  const value = cleanText(description);
+  const found = new Set();
+
+  for (const match of value.matchAll(/\b(?:SLATS?|LOUVERS?)\s+(UP|DOWN)\b/g)) {
+    found.add(match[1]);
+  }
+
+  return singleFound(found);
 }
 
 function extractPrimarySize(description) {
@@ -384,8 +496,8 @@ function extractHand(description) {
   const explicit = value.match(/\bHAND\s*:\s*([LR])\b/);
 
   if (explicit) return explicit[1];
-  if (/\bLH\b|\bLEFT\s+HAND\b/.test(value)) return 'L';
-  if (/\bRH\b|\bRIGHT\s+HAND\b/.test(value)) return 'R';
+  if (/\bLH(?:NB)?\b|\bLEFT\s+HAND\b/.test(value)) return 'L';
+  if (/\bRH(?:NB)?\b|\bRIGHT\s+HAND\b/.test(value)) return 'R';
 
   return null;
 }
@@ -420,7 +532,12 @@ function extractDoorModel(description) {
 function hasMetalHanding(description) {
   const value = cleanText(description);
 
-  return /\bMETAL\s+HANDING\b|\bSTEEL\s+HANDING\b|\bRH\s+METAL\b|\bLH\s+METAL\b|\bRH\s+STEEL\b|\bLH\s+STEEL\b/.test(value);
+  return (
+    /\b(?:METAL|STEEL)\s+HAND(?:ING|LING|ED)?\b/.test(value) ||
+    /\b(?:RH|LH|RHNB|LHNB)\s+(?:METAL|STEEL)\b/.test(value) ||
+    /\b(?:RIGHT|LEFT)\s+HAND\s+(?:METAL|STEEL)\b/.test(value) ||
+    /\bMETAL\s+ACTIVE\b/.test(value)
+  );
 }
 
 function usesReverseEntryHand(description) {
@@ -438,7 +555,12 @@ function normalizePdfHand(description, productType) {
 
   if (!hand) return null;
 
-  if (productType === 'ENTRY_UNIT' && usesReverseEntryHand(description)) {
+  // Explicit metal handing is converted to Valtrim wood handing exactly once, for every
+  // product type. Entry units also keep the existing Timely/Therma-Tru reverse-hand rule.
+  if (
+    hasMetalHanding(description) ||
+    (productType === 'ENTRY_UNIT' && usesReverseEntryHand(description))
+  ) {
     return hand === 'R' ? 'L' : 'R';
   }
 
@@ -459,7 +581,7 @@ function detectCategory(description) {
   if (/\bPREFIT\s+JAMB\b|\bJAMB\s+SET\b|\bFB\s+PREFIT\s+JAMB\b|\bMDF\s+CASING\b/.test(value)) return 'PREFIT_JAMB';
   if (
     isLouverDescription(value) &&
-    /\bDOOR\b|\bSLAB\b|\bMDF\b|\bPRIMED\b|(?:#\s*|\b)730\b|\b2[\s-]*PANEL\b|\bB2\b/.test(value)
+    /\bDOOR\b|\bSLAB\b|\bMDF\b|\bPRIMED\b|(?:#\s*|\b)730\b|\b2[\s-]*PANEL\b|\bB2\b|\bFULL\s+LOUVER(?:ED)?\b|\bLVR\s*\/\s*LVR\b|\bLOUVER\s*\/\s*LOUVER\b/.test(value)
   ) return 'INTERIOR_DOOR';
   if (
     /\bENTRY\s+UNIT\b|\b20\s*\/?\s*MIN\b|\b20MIN\b/.test(value) ||
@@ -469,7 +591,7 @@ function detectCategory(description) {
       /\b(?:SC|FIBERGLASS|FIBER\s*GLASS|PLASTPRO|LOW\s*-?\s*E|1\s*-?\s*LITE|1LT)\b/.test(value)
     )
   ) return 'ENTRY_UNIT';
-  if (/\bINTERIOR(?:\s+WOOD)?\s+DOOR\b|\bDOOR\s+ENTRY\b|\bCARRARA\b|\bHC\b|\b2PNL\b|\b2[\s-]PANEL\b/.test(value)) return 'INTERIOR_DOOR';
+  if (/\bINTERIOR(?:\s+WOOD)?\s+DOOR\b|\bDOOR\s+ENTRY\b|\bCARRARA\b|\bHC\b|\b2PNL\b|\b2[\s-]PANEL\b|\bINTPREFIT\b|\b1[\s-]*LITE\b|\b1LT\b/.test(value)) return 'INTERIOR_DOOR';
 
   return 'OTHER';
 }
@@ -545,6 +667,20 @@ function normalizeProduct(line, side) {
     : line.qb_description ?? line.description;
   const category = detectCategory(description);
   const size = extractPrimarySize(description);
+  const carpetCutInches = extractCarpetCutInches(description);
+
+  if (carpetCutInches) {
+    // The vendor states the nominal size first and the manufactured height as a carpet cut.
+    size.nominalHeight = size.height;
+    size.height = normalizeNominalHeight(carpetCutInches);
+    size.heightCanonical = size.height?.replace(/^(\d+)-(\d+)/, '$1/$2') ?? null;
+  }
+
+  const actualHeight = carpetCutInches || (
+    Number.isFinite(size.heightInches) && !isStandardNominalHeight(size.heightInches)
+      ? size.heightInches
+      : null
+  );
   const isLouver = isLouverDescription(description);
   const doorModel = extractDoorModel(description);
   const hand = side === 'pdf'
@@ -670,9 +806,36 @@ function normalizeProduct(line, side) {
     ]);
   }
 
+  const rawHand = extractHand(description);
+  const isOpening = OPENING_CATEGORIES.has(category);
+  const isDoor = DOOR_CATEGORIES.has(category);
+  const comparisonWidth = isOpening && Number.isFinite(size.widthInches) ? size.widthInches : null;
+  const comparisonHeight = isOpening ? actualHeight : null;
+  const handConverted = Boolean(hand && rawHand && hand !== rawHand);
+  const comparison = {
+    category,
+    hand,
+    raw_hand: rawHand,
+    hand_converted: handConverted,
+    width: comparisonWidth,
+    actual_height: comparisonHeight,
+    thickness: isDoor ? thickness : null,
+    core: isDoor && (core === 'HC' || core === 'SC') ? core : null,
+    material: isDoor ? extractComparisonMaterial(description) : null,
+    bore_prep: isDoor ? extractBorePrep(description) : null,
+    slat_direction: isDoor && isLouver ? extractSlatDirection(description) : null,
+    door_model: doorModel,
+    display: {
+      hand: handConverted ? `${hand} (vendor metal hand ${rawHand} converted to wood hand ${hand})` : hand,
+      width: comparisonWidth ? formatFeetInches(comparisonWidth) : null,
+      actual_height: comparisonHeight ? formatFeetInches(comparisonHeight) : null,
+    },
+  };
+
   return {
     category,
     productType: category,
+    comparison,
     isLouver,
     doorModel,
     productKey,
@@ -704,8 +867,15 @@ function normalizePdfLine(line) {
   const rawDescription = line.description ?? line.pdf_description ?? '';
   const description = cleanOcrDescription(rawDescription);
   const qty = toNumber(line.ordered ?? line.qty ?? line.pdf_qty);
-  const unitPrice = toNumber(line.unit_price ?? line.pdf_unit_price);
-  const amount = roundMoney(line.extd_price ?? line.pdf_extd_price ?? qty * unitPrice);
+  const explicitUnitPrice = parseOptionalNumber(line.unit_price ?? line.pdf_unit_price);
+  const explicitAmount = parseOptionalNumber(line.extd_price ?? line.pdf_extd_price);
+  const unitPrice = explicitUnitPrice ?? (
+    explicitAmount !== null && qty > 0 ? explicitAmount / qty : null
+  );
+  const amount = explicitAmount !== null
+    ? roundMoney(explicitAmount)
+    : unitPrice !== null ? roundMoney(qty * unitPrice) : null;
+  const priceMissing = explicitUnitPrice === null && explicitAmount === null;
   const normalized = normalizeProduct({ ...line, description }, 'pdf');
 
   return {
@@ -718,6 +888,7 @@ function normalizePdfLine(line) {
     qty,
     unitPrice,
     amount,
+    priceMissing,
     remainingQty: qty,
     normalized,
   };
@@ -846,11 +1017,13 @@ function matchBypassBundles(pdfLines, qbLines) {
     const trackSize = qbLine.normalized.trackSize;
     const trackLine = pdfLines.find((line) => (
       line.normalized.category === 'BYPASS_TRACK' &&
+      !line.priceMissing &&
       line.normalized.trackSize === trackSize &&
       toNumber(line.remainingQty) >= qbLine.qty - QTY_TOL
     ));
     const hardwareLine = pdfLines.find((line) => (
       line.normalized.category === 'BYPASS_HARDWARE' &&
+      !line.priceMissing &&
       toNumber(line.remainingQty) >= qbLine.qty - QTY_TOL
     ));
 
@@ -920,10 +1093,10 @@ function isAbsHomeownerKeysQbLine(line) {
 
 function buildAbsHomeownerKeysPdfBundles(pdfLines) {
   const cutKeysLines = pdfLines
-    .filter((line) => isAbsCutKeysLine(line) && toNumber(line.remainingQty) > QTY_TOL)
+    .filter((line) => isAbsCutKeysLine(line) && !line.priceMissing && toNumber(line.remainingQty) > QTY_TOL)
     .sort((a, b) => lineSortValue(a) - lineSortValue(b));
   const keyblankLines = pdfLines
-    .filter((line) => isAbsSchlageKeyblankLine(line) && toNumber(line.remainingQty) > QTY_TOL)
+    .filter((line) => isAbsSchlageKeyblankLine(line) && !line.priceMissing && toNumber(line.remainingQty) > QTY_TOL)
     .sort((a, b) => lineSortValue(a) - lineSortValue(b));
   const usedKeyblankLines = new Set();
   const bundles = [];
@@ -1093,7 +1266,7 @@ function residualPdfLines(pdfLines) {
       return {
         ...line,
         qty,
-        amount: roundMoney(qty * line.unitPrice),
+        amount: line.unitPrice === null ? null : roundMoney(qty * line.unitPrice),
       };
     });
 }
@@ -1118,8 +1291,11 @@ function addGroup(groups, side, line) {
 function aggregateGroup(lines) {
   const qty = lines.reduce((sum, line) => sum + toNumber(line.qty), 0);
   const amount = roundMoney(lines.reduce((sum, line) => sum + toNumber(line.amount), 0));
-  const unitPriceList = uniqueNumbers(lines.map((line) => line.unitPrice));
-  const unitPrice = unitPriceList.length === 1 ? unitPriceList[0] : null;
+  const priceMissing = lines.some((line) => line.priceMissing || line.unitPrice === null);
+  const unitPriceList = uniqueNumbers(
+    lines.map((line) => line.unitPrice).filter((value) => value !== null && value !== undefined)
+  );
+  const unitPrice = !priceMissing && unitPriceList.length === 1 ? unitPriceList[0] : null;
 
   return {
     lines,
@@ -1131,6 +1307,7 @@ function aggregateGroup(lines) {
     unitPrice,
     unitPriceList,
     amount,
+    priceMissing,
   };
 }
 
@@ -1167,6 +1344,11 @@ function linePairScore(pdfLine, qbLine) {
   score += moneyMatch(pdfLine.amount, qbLine.amount)
     ? 250
     : -Math.abs(toNumber(pdfLine.amount) - toNumber(qbLine.amount)) / 5;
+
+  // Door model conflicts are already penalized above.
+  score -= identityConflicts(pdfLine, qbLine)
+    .filter((conflict) => conflict.field !== 'door_model')
+    .length * 5000;
 
   return score;
 }
@@ -1218,20 +1400,95 @@ function pairGroupLines(pdfLines, qbLines) {
   };
 }
 
-function identityConflicts(pdfLine, qbLine) {
-  const conflicts = [];
-  const pdfModel = pdfLine?.normalized?.doorModel;
-  const qbModel = qbLine?.normalized?.doorModel;
+// A conflict exists only when both sources state the attribute explicitly and the values differ.
+// Missing information on one side is never treated as a conflict.
+const COMPARISON_FIELDS = [
+  { field: 'hand', discrepancy_class: 'HANDING MISMATCH' },
+  { field: 'width', numeric: true, discrepancy_class: 'DIMENSION MISMATCH' },
+  { field: 'actual_height', numeric: true, discrepancy_class: 'DIMENSION MISMATCH' },
+  { field: 'thickness', discrepancy_class: 'DIMENSION MISMATCH' },
+  { field: 'core', discrepancy_class: 'CORE TYPE MISMATCH' },
+  { field: 'material', discrepancy_class: 'MATERIAL MISMATCH' },
+  { field: 'bore_prep', discrepancy_class: 'BORE PREPARATION MISMATCH' },
+  { field: 'slat_direction', discrepancy_class: 'LOUVER ORIENTATION MISMATCH' },
+  { field: 'door_model', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+];
 
-  if (pdfModel && qbModel && pdfModel !== qbModel) {
-    conflicts.push({
-      field: 'door_model',
-      pdf_value: pdfModel,
-      qb_value: qbModel,
-    });
+function comparisonDisplayValue(attributes, field) {
+  return attributes?.display?.[field] ?? attributes?.[field];
+}
+
+function compareComparisonAttributes(pdfAttributes, qbAttributes) {
+  if (!pdfAttributes || !qbAttributes) return [];
+
+  const conflicts = [];
+
+  for (const spec of COMPARISON_FIELDS) {
+    const pdfValue = pdfAttributes[spec.field];
+    const qbValue = qbAttributes[spec.field];
+
+    if (!hasValue(pdfValue) || !hasValue(qbValue)) continue;
+
+    const differs = spec.numeric
+      ? Math.abs(Number(pdfValue) - Number(qbValue)) > ACTUAL_DIMENSION_TOL_INCHES
+      : String(pdfValue) !== String(qbValue);
+
+    if (differs) {
+      conflicts.push({
+        field: spec.field,
+        pdf_value: comparisonDisplayValue(pdfAttributes, spec.field),
+        qb_value: comparisonDisplayValue(qbAttributes, spec.field),
+        discrepancy_class: spec.discrepancy_class,
+      });
+    }
   }
 
   return conflicts;
+}
+
+function identityConflicts(pdfLine, qbLine) {
+  return compareComparisonAttributes(
+    pdfLine?.normalized?.comparison,
+    qbLine?.normalized?.comparison
+  );
+}
+
+function conflictClasses(conflicts) {
+  return [...new Set(conflicts.map((conflict) => conflict.discrepancy_class).filter(Boolean))];
+}
+
+function describeConflicts(conflicts) {
+  return conflicts.map((conflict) => (
+    `${conflict.discrepancy_class || 'DESCRIPTION MISMATCH'}: ${conflict.field} differs (Vendor=${conflict.pdf_value}, QuickBooks=${conflict.qb_value}).`
+  )).join(' ');
+}
+
+function resolveVendor() {
+  const candidates = [pdfData.supplier, qbData.qb_vendor_name, input.supplier, input.vendor_name];
+
+  for (const candidate of candidates) {
+    const value = cleanText(candidate);
+
+    if (!value) continue;
+
+    const profile = VENDOR_PROFILES.find((vendorProfile) => vendorProfile.pattern.test(value));
+
+    if (profile) return { key: profile.key, name: profile.name };
+  }
+
+  return { key: 'UNKNOWN', name: pdfData.supplier || qbData.qb_vendor_name || null };
+}
+
+function buildLineAttributes(lines) {
+  const attributes = {};
+
+  for (const line of lines) {
+    if (!hasValue(line.line)) continue;
+
+    attributes[String(line.line).trim()] = line.normalized.comparison;
+  }
+
+  return attributes;
 }
 
 function buildMatchedRow(group, pdfAgg, qbAgg) {
@@ -1287,10 +1544,10 @@ function buildDescriptionMismatchRow(group, pdfAgg, qbAgg, conflicts) {
     qb_rate: qbAgg.unitPrice,
     qb_amount: qbAgg.amount,
     description_differences: conflicts,
-    variance: roundMoney(pdfAgg.amount - qbAgg.amount),
-    message: conflicts.map((conflict) => (
-      `${conflict.field} differs: PDF=${conflict.pdf_value}, QuickBooks=${conflict.qb_value}.`
-    )).join(' '),
+    discrepancy_classes: conflictClasses(conflicts),
+    price_missing: pdfAgg.priceMissing || undefined,
+    variance: pdfAgg.priceMissing ? null : roundMoney(pdfAgg.amount - qbAgg.amount),
+    message: describeConflicts(conflicts),
   };
 }
 
@@ -1342,7 +1599,8 @@ function buildDiscrepancyRow(group, pdfAgg, qbAgg) {
       qb_qty: null,
       qb_rate: null,
       qb_amount: null,
-      variance: pdfAgg.amount,
+      price_missing: pdfAgg.priceMissing || undefined,
+      variance: pdfAgg.priceMissing ? null : pdfAgg.amount,
       message: `Product found in PDF but not in QuickBooks: ${group.product_label}.`,
     };
   }
@@ -1351,12 +1609,17 @@ function buildDiscrepancyRow(group, pdfAgg, qbAgg) {
   const unitOk = hasValue(pdfAgg.unitPrice) && hasValue(qbAgg.unitPrice) && moneyMatch(pdfAgg.unitPrice, qbAgg.unitPrice);
   const amountOk = moneyMatch(pdfAgg.amount, qbAgg.amount);
   const qtyDiff = pdfAgg.qty - qbAgg.qty;
-  const amountDiff = roundMoney(pdfAgg.amount - qbAgg.amount);
+  const amountDiff = pdfAgg.priceMissing ? null : roundMoney(pdfAgg.amount - qbAgg.amount);
 
   let type = 'LINE_MISMATCH';
   let message = `Same product but values differ: ${group.product_label}.`;
 
-  if (!qtyOk && unitOk) {
+  if (pdfAgg.priceMissing) {
+    type = 'REQUIRES_CONFIRMATION';
+    message = qtyOk
+      ? 'Vendor price is blank on the confirmation. It was not treated as $0; confirm the price with the vendor.'
+      : `Vendor price is blank on the confirmation and quantity differs (Vendor ${roundMoney(pdfAgg.qty)}, QuickBooks ${roundMoney(qbAgg.qty)}). The blank price was not treated as $0.`;
+  } else if (!qtyOk && unitOk) {
     type = 'QTY_MISMATCH';
     message = qtyDiff > 0
       ? `Same product and unit price, but PDF has ${roundMoney(qtyDiff)} more than QuickBooks.`
@@ -1393,6 +1656,7 @@ function buildDiscrepancyRow(group, pdfAgg, qbAgg) {
     qb_amount: qbAgg.amount,
     qty_difference: roundMoney(qtyDiff),
     excess_side: qtyOk ? null : (qtyDiff > 0 ? 'PDF' : 'QB'),
+    price_missing: pdfAgg.priceMissing || undefined,
     amount_difference: amountDiff,
     variance: amountDiff,
     message,
@@ -1490,13 +1754,30 @@ for (const group of [...groups.values()].sort((a, b) => String(a.product_key).lo
   }
 }
 
+const lineAttributes = {
+  pdf: buildLineAttributes(pdfLines),
+  qb: buildLineAttributes(qbLines),
+};
+
+function singleLineAttributes(side, lineRef) {
+  const ref = String(lineRef ?? '').trim();
+
+  if (!ref || ref.includes(',')) return null;
+
+  return lineAttributes[side][ref] ?? null;
+}
+
 const ai_review_items = [
   ...discrepancias.filter((line) => (
     line.type === 'LINE_NOT_FOUND_IN_QB' ||
     line.type === 'LINE_NOT_FOUND_IN_PDF' ||
     line.type === 'LINE_MISMATCH' ||
     line.type === 'DESCRIPTION_MISMATCH'
-  )),
+  )).map((line) => ({
+    ...line,
+    pdf_attributes: singleLineAttributes('pdf', line.pdf_line),
+    qb_attributes: singleLineAttributes('qb', line.qb_line),
+  })),
   ...buildFinancialDescriptionConflicts(discrepancias),
 ];
 
@@ -1505,6 +1786,8 @@ const totalQb = roundMoney(qbData.qb_total ?? qbLines.reduce((sum, line) => sum 
 const totalsMatch = moneyMatch(totalPdf, totalQb);
 const verified = discrepancias.length === 0 && totalsMatch;
 const status = verified ? 'MATCH_TOTAL' : 'REVIEW';
+
+const vendor = resolveVendor();
 
 const summary = {
   pdf_lines_count: pdfLines.length,
@@ -1529,6 +1812,8 @@ return [{
   json: {
     po_number: pdfData.po_number || qbData.qb_po_number || null,
     supplier: pdfData.supplier || qbData.qb_vendor_name || null,
+    vendor_key: vendor.key,
+    vendor_canonical_name: vendor.name,
     job: qbData.qb_job_name || null,
     phaseLots: qbData.qb_phase_lots || null,
     required_date: qbData.qb_required_date || null,
@@ -1545,14 +1830,16 @@ return [{
       : 'Review required. One or more product-level differences were found.',
     comparison_rules: [
       'MATCH only when normalized product description, quantity, unit price, and total match.',
-      `Dimension descriptions may differ by at most ${DIMENSION_TOL_INCHES} inch when comparing extracted sizes.`,
+      'Door slab dimensions are never rounded. A vendor CARPET CUT or CUSTOM CARPET CUT DIMENSION is the actual height and must equal the QuickBooks actual height; a nominal 6/8 or 8/0 without a carpet cut is only grouped with the corresponding actual height.',
       'Width/height formats such as 2-8, 2/8, 2/10, 6-8, 6/8, 8-0, and 8/0 are normalized before comparison.',
       'S/B, SB, and SINGLE BORE normalize to SINGLE_BORE; D/B, DB, DBL BORE, and DOUBLE BORE normalize to DOUBLE_BORE.',
       '20min, 20/MIN, 20MIN, and APPLY 20MIN LABEL normalize to 20MIN_FIRE_LABEL.',
-      'Interior doors and prefit wood jambs use direct hand matching; Therma-Tru exterior entry doors and entry units with metal/Timely prep use reverse hand logic between PDF and QuickBooks.',
+      'Explicit vendor metal handing (RH METAL, LH METAL, METAL HANDING, RIGHT/LEFT HAND METAL ACTIVE) is converted once to Valtrim wood handing for every product type; wood handing is never reversed. Therma-Tru and Timely entry units keep reverse hand logic.',
       'Louver doors are reconciled one-to-one by size, thickness, model/style, quantity, unit price, and total; missing QuickBooks LH/RH does not block a match.',
       'Repeated product keys are paired one-to-one and are never aggregated, except for explicit deterministic bundle rules.',
       'Explicit door model differences remain DESCRIPTION_MISMATCH even when financial values match.',
+      'When both sources state them, door width, actual height, thickness, core, material (MDF, PINE, FIBERGLASS, STEEL), bore prep (NO_BORE, SINGLE_BORE, DOUBLE_BORE), louver slat direction, and hand must match; a conflict is a DESCRIPTION_MISMATCH that names the attribute. Information missing on one side is not a conflict.',
+      'A blank vendor price is unknown, never $0. The line becomes REQUIRES_CONFIRMATION instead of a match or a price mismatch.',
       'Matched PDF doors containing LOUVER/LOUVERED/LVR or a 1-3/4-inch thickness require a QuickBooks swing marker (SWING IN, SI, S/I, SWING OUT, SO, or S/O); a missing marker remains a match but creates an actionable warning during final cleanup.',
       'Same product plus same unit price but different quantity becomes QTY_MISMATCH.',
       'Same product plus same quantity but different unit price becomes PRICE_MISMATCH.',
@@ -1562,21 +1849,26 @@ return [{
     ],
     normalization_dictionary: {
       size: ['2-8 = 2/8', '2-10 = 2/10', '6-8 = 6/8', '8-0 = 8/0', '80 inches = 6/8', '96 inches = 8/0'],
-      prep: ['S/B = SB = SINGLE BORE = SINGLE_BORE', 'D/B = DB = DBL BORE = DOUBLE BORE = DOUBLE_BORE'],
+      prep: ['N/B = NB = NO BORE = NO_BORE', 'S/B = SB = SINGLE BORE = SINGLE_BORE', 'D/B = DB = DBL BORE = DOUBLE BORE = DOUBLE_BORE'],
+      carpetCut: ['CARPET CUT 7\' 11-1/8" = CUSTOM CARPET CUT DIMENSION 7/11-1/8 = actual height 95.125 inches'],
+      material: ['MDF', 'PINE', 'FIBERGLASS', 'STEEL'],
+      slats: ['SLATS UP = LOUVERS UP', 'SLATS DOWN = LOUVERS DOWN'],
+      handing: ['RH METAL = RIGHT HAND METAL ACTIVE = wood L', 'LH METAL = LEFT HAND METAL ACTIVE = wood R', 'RH WOOD = R', 'LH WOOD = L'],
       fire: ['20min Rating = 20MIN = 20/MIN = APPLY 20MIN LABEL = 20MIN_FIRE_LABEL'],
       casing: ['CSG = CASING', '120MUL = 120CSG = 120', '711 = 711'],
       productTypes: ['ENTRY_UNIT', 'INTERIOR_DOOR', 'INTERIOR_DOOR_LOUVER', 'PREFIT_JAMB', 'CASED_OPENING', 'BYPASS_TRACK', 'BYPASS_HARDWARE', 'ABS_HOMEOWNER_KEYS_BUNDLE', 'TRANSPORT'],
       louver: ['LOUVER = LOUVERED = LVR when the surrounding door identity also matches'],
       doorSwing: ['Required when the matched PDF door is LOUVER/LOUVERED/LVR or 1-3/4 inch thick', 'SWING IN = SI = S/I', 'SWING OUT = SO = S/O', 'Missing swing marker creates a warning without rejecting the match'],
     },
-    dimension_tolerance_inches: DIMENSION_TOL_INCHES,
+    dimension_tolerance_inches: ACTUAL_DIMENSION_TOL_INCHES,
     matched_lines,
     discrepancias,
     comparison_rows,
     warnings: [],
     ai_review_items,
+    line_attributes: lineAttributes,
     ai_review_payload: {
-      instruction: `Review only ambiguous description normalization using individual normalized and raw line descriptions. Do not override numeric mismatches. Do not aggregate repeated product keys or combine different products just because totals match. Explicit deterministic bundles, including American Building Supply homeowner keys, are resolved before AI review. Dimension values may differ by at most ${DIMENSION_TOL_INCHES} inch after extraction.`,
+      instruction: `Review only ambiguous description normalization using individual normalized and raw line descriptions. Do not override numeric mismatches. Do not aggregate repeated product keys or combine different products just because totals match. Explicit deterministic bundles, including American Building Supply homeowner keys, are resolved before AI review. Use pdf_attributes and qb_attributes: hand is already converted from vendor metal handing to wood handing, and a vendor carpet cut is the actual height. Never confirm a match when an attribute stated on both sides differs.`,
       items: ai_review_items,
     },
     summary,
