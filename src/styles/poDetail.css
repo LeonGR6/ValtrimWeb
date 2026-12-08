@@ -1849,3 +1849,85 @@ body.dark-mode .pdt-row--suggested td {
   color: #b45309;
   font-weight: 600;
 }
+
+/* Employee links: drag a vendor-only row onto a QuickBooks-only row. */
+.pdt-link-tip {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px dashed var(--card-border);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.pdt-row--draggable {
+  cursor: grab;
+}
+
+.pdt-row--dragging {
+  opacity: 0.55;
+}
+
+.pdt-row--drop-target td {
+  background: rgba(13, 148, 136, 0.12);
+}
+
+.pdt-row--drop-target td:first-child {
+  border-left: 3px dashed #0d9488;
+}
+
+.pdt-row--linked td:first-child { border-left: 3px solid #0d9488; }
+
+.msb--linked       { background: #ccfbf1; color: #115e59; }
+.msb--linked .msb-icon { background: #0d9488; color: #fff; }
+
+/* Floating, so the table does not move under the pointer when linking starts. */
+.pdt-link-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: min(760px, 92vw);
+  padding: 10px 14px;
+  border: 1px solid #0d9488;
+  border-radius: 8px;
+  background: var(--card-bg);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+  font-size: 13px;
+}
+
+.pdt-row--drop-target {
+  cursor: copy;
+}
+
+.pdt-row--drop-best td {
+  background: rgba(13, 148, 136, 0.22);
+}
+
+.pdt-row--drop-hover td {
+  background: rgba(13, 148, 136, 0.35);
+  outline: 1px solid #0d9488;
+}
+
+.pdt-issue-cell {
+  position: relative;
+}
+
+/* Floats over the cell so highlighting candidates never changes the row height. */
+.pdt-link-candidate {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ccfbf1;
+  color: #115e59;
+  font-size: 11px;
+  font-weight: 600;
+}

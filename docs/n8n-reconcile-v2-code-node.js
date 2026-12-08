@@ -590,7 +590,7 @@ function extractComparisonMaterial(description) {
   // Common misspellings such as FIBEGLASS or FIBERGLAS are normalized (requirements part 2, section 1).
   if (/\bFIB[A-Z]{0,3}GLAS{1,2}\b|\bFIBER\s*GLASS\b/.test(value)) found.add('FIBERGLASS');
   // Metal doors are steel doors; metal handing phrases were removed above.
-  if (/\bSTEEL\b|\bMETAL\b|\bTRAD\s+ST\b/.test(value)) found.add('STEEL');
+  if (/\bSTEEL\b|\bMETAL\b|\bMTL\b|\bTRAD\s+ST\b/.test(value)) found.add('STEEL');
 
   return singleFound(found);
 }
@@ -716,7 +716,7 @@ function extractSwing(description, side, { isLouver, slatDirection, vendorKey })
 function orepacRequiresHanding(description) {
   const value = cleanText(description);
 
-  return /\bCCR\b|\bS2000\b|\bS8000\b|\b1[\s-]*LITE\b|\bFULL\s+LITE\b|\bLE\b|\bLOW[\s-]*E\b/.test(value);
+  return /\bCCR\b|\bS2000\b|\bS8000\b|\b1[\s-]*LITE\b|\bONE[\s-]*LITE\b|\bFULL\s+LITE\b|\bLE\b|\bLOW[\s-]*E\b/.test(value);
 }
 
 function extractSlatDirection(description) {
@@ -1341,7 +1341,7 @@ function detectCategory(description) {
       /\b(?:SC|FIBERGLASS|FIBER\s*GLASS|PLASTPRO|LOW\s*-?\s*E|1\s*-?\s*LITE|1LT)\b/.test(value)
     )
   ) return 'ENTRY_UNIT';
-  if (/\bINTERIOR(?:\s+WOOD)?\s+DOOR\b|\bDOOR\s+ENTRY\b|\bCARRARA\b|\bMIRROR\b|\bHC\b|\b2PNL\b|\b2[\s-]PANEL\b|\bINTPREFIT\b|\b1[\s-]*LITE\b|\b1LT\b|\b(?:HC|SC)\s+(?:HARDBOARD|HDBD)\b|\bHARDBOARD\s+(?:SLAB|FLUSH)\b/.test(value)) return 'INTERIOR_DOOR';
+  if (/\bINTERIOR(?:\s+WOOD)?\s+DOOR\b|\bDOOR\s+ENTRY\b|\bCARRARA\b|\bMIRROR\b|\bHC\b|\b2PNL\b|\b2[\s-]PANEL\b|\bINTPREFIT\b|\b1[\s-]*LITE\b|\bONE[\s-]*LITE\b|\b1LT\b|\b(?:HC|SC)\s+(?:HARDBOARD|HDBD)\b|\bHARDBOARD\s+(?:SLAB|FLUSH)\b/.test(value)) return 'INTERIOR_DOOR';
 
   return 'OTHER';
 }

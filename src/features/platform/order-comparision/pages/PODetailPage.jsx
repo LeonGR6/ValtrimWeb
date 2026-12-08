@@ -11,7 +11,9 @@ import ReviewDecisionModal from '../components/po-detail/ReviewDecisionModal.jsx
 import {
   buildReviewKey,
   buildReviewPayload,
+  canLinkLines,
   latestReviewsByKey,
+  mergeEmployeeLinks,
 } from '../utils/reconciliationReviews.js';
 import { getPersistenceNotifications } from '../utils/reconciliationNotifications.js';
 import {
@@ -997,7 +999,13 @@ export default function PODetailPage() {
   });
   const [reviews, setReviews] = useState([]);
   const [reviewLoadError, setReviewLoadError] = useState('');
-  const [reviewState, setReviewState] = useState({ error: '', isSaving: false, line: null });
+  const [reviewState, setReviewState] = useState({
+    error: '',
+    initialDecision: '',
+    isSaving: false,
+    line: null,
+    linkTarget: null,
+  });
   const [isReprocessing, setIsReprocessing] = useState(false);
   const persistedNote = order?.note || '';
 
@@ -1155,16 +1163,30 @@ export default function PODetailPage() {
     }
   };
 
+  const closedReviewState = { error: '', initialDecision: '', isSaving: false, line: null, linkTarget: null };
+
   const handleReviewLine = (line) => {
-    setReviewState({ error: '', isSaving: false, line });
+    setReviewState({ ...closedReviewState, line });
+  };
+
+  // Dropping a vendor-only row on a QuickBooks-only row (or the other way) proposes a link.
+  const handleLinkLines = (sourceLine, targetLine) => {
+    if (!canLinkLines(sourceLine, targetLine)) return;
+
+    setReviewState({
+      ...closedReviewState,
+      initialDecision: 'SAME_PRODUCT_PERMANENT',
+      line: sourceLine,
+      linkTarget: targetLine,
+    });
   };
 
   const handleCloseReview = () => {
-    setReviewState((current) => (current.isSaving ? current : { error: '', isSaving: false, line: null }));
+    setReviewState((current) => (current.isSaving ? current : closedReviewState));
   };
 
-  const handleSaveReview = async ({ decision, note }) => {
-    const { line } = reviewState;
+  const handleSaveReview = async ({ decision, note, line: reviewedLine }) => {
+    const line = reviewedLine || reviewState.line;
 
     if (!line) return;
 
@@ -1175,13 +1197,16 @@ export default function PODetailPage() {
       const saved = await createReconciliationReview(payload);
 
       setReviews((current) => [saved, ...current]);
-      setReviewState({ error: '', isSaving: false, line: null });
+      setReviewState(closedReviewState);
+      const isLink = line.linkPending && decision.startsWith('SAME_PRODUCT');
+
       addToast({
         tone: 'success',
-        title: 'Review saved',
-        message: decision === 'SAME_PRODUCT_PERMANENT'
-          ? 'Saved as a proposed rule. It needs approval before it is used in future comparisons.'
-          : `Decision saved for PO ${poId}.`,
+        title: isLink ? 'Lines linked' : 'Review saved',
+        message: [
+          isLink ? 'The two rows are now shown as one linked row. Reprocess the PO to update the comparison and totals.' : `Decision saved for PO ${poId}.`,
+          decision === 'SAME_PRODUCT_PERMANENT' ? 'For other POs it is a proposed rule that needs approval.' : '',
+        ].filter(Boolean).join(' '),
       });
     } catch (error) {
       console.error('Error saving review decision:', error);
@@ -1194,7 +1219,10 @@ export default function PODetailPage() {
     }
   };
 
-  const { po, lines, totalResults } = buildDetailFromOrder(order, poId);
+  const { po, lines: comparisonLines } = buildDetailFromOrder(order, poId);
+  // Saved employee links show the two missing rows as one linked row until the PO is reprocessed.
+  const lines = mergeEmployeeLinks(comparisonLines, reviewsByKey);
+  const totalResults = lines.filter((line) => !line.isSection).length;
   const priceOnlyRateFixLines = lines.filter((line) => (
     !line.isSection &&
     isOneToOneRateFixLine(line, po.aiDifferences || []) &&
@@ -2039,6 +2067,7 @@ export default function PODetailPage() {
             lines={lines}
             readOnly={!canManagePurchaseOrders}
             reviewsByKey={reviewsByKey}
+            onLinkLines={canManagePurchaseOrders ? handleLinkLines : undefined}
             onReviewLine={canManagePurchaseOrders ? handleReviewLine : undefined}
             onApplyBulkRateFixes={canManagePurchaseOrders ? handleApplySelectedRateFixes : undefined}
             onClearIssueSelection={canManagePurchaseOrders ? handleClearVendorIssueSelection : undefined}
@@ -2260,11 +2289,14 @@ export default function PODetailPage() {
 
       {canManagePurchaseOrders && reviewState.line && (
         <ReviewDecisionModal
-          key={buildReviewKey(reviewState.line)}
-          currentReview={reviewsByKey.get(buildReviewKey(reviewState.line)) || null}
+          key={`${buildReviewKey(reviewState.line)}-${reviewState.linkTarget?.id ?? 'none'}`}
           error={reviewState.error}
+          initialDecision={reviewState.initialDecision}
+          initialLinkTarget={reviewState.linkTarget}
           isSaving={reviewState.isSaving}
           line={reviewState.line}
+          linkCandidates={lines.filter((candidate) => canLinkLines(reviewState.line, candidate))}
+          reviewsByKey={reviewsByKey}
           onClose={handleCloseReview}
           onSave={handleSaveReview}
         />

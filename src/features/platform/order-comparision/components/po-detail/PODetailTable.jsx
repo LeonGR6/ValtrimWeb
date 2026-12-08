@@ -1,6 +1,10 @@
+import { useEffect, useRef, useState } from 'react';
 import MatchStatusBadge from './MatchStatusBadge.jsx';
 import {
   buildReviewKey,
+  canLinkLines,
+  isLinkableLine,
+  linkCandidateScore,
   formatReviewSummary,
   isReviewableLine,
 } from '../../utils/reconciliationReviews.js';
@@ -329,6 +333,7 @@ export default function PODetailTable({
   onOpenIssueEmailComposer,
   onToggleAllIssueLines,
   onToggleIssueLine,
+  onLinkLines,
   onReviewLine,
   readOnly = false,
   reportableIssueLineIds = [],
@@ -349,6 +354,102 @@ export default function PODetailTable({
   const columnCount = 15 + (hasActionColumn ? 1 : 0) + (hasIssueSelection ? 1 : 0);
   const bulkProgressLabel = getBulkProgressLabel(bulkUpdateState);
   const selectionDisabled = issueSelectionDisabled || bulkSelectionDisabled;
+  // Linking a vendor-only row with a QuickBooks-only row: either drag it, or press "Link" and
+  // click the target row (no need to hold the mouse while scrolling a long table).
+  const [linkSource, setLinkSource] = useState(null);
+  const [linkMode, setLinkMode] = useState(null); // 'drag' | 'click'
+  const [hoverTargetId, setHoverTargetId] = useState(null);
+  const linkSourceRef = useRef(null);
+  const canDragLinks = !readOnly && Boolean(onLinkLines) && !bulkSelectionDisabled;
+  const hasVendorOnlyRows = lines.some((line) => line.status === 'missing-qb' && isLinkableLine(line));
+  const hasQbOnlyRows = lines.some((line) => line.status === 'missing-pdf' && isLinkableLine(line));
+  const showLinkTip = canDragLinks && hasVendorOnlyRows && hasQbOnlyRows;
+  const linesById = new Map(lines.map((line) => [String(line.id), line]));
+
+  const startLink = (line, mode) => {
+    linkSourceRef.current = line;
+    setLinkSource(line);
+    setLinkMode(mode);
+    setHoverTargetId(null);
+  };
+
+  const cancelLink = () => {
+    linkSourceRef.current = null;
+    setLinkSource(null);
+    setLinkMode(null);
+    setHoverTargetId(null);
+  };
+
+  const finishLink = (target) => {
+    const source = linkSourceRef.current;
+
+    cancelLink();
+
+    if (source && target && canLinkLines(source, target)) onLinkLines(source, target);
+  };
+
+  const targetFromEvent = (event) => {
+    const row = event.target?.closest?.('tr[data-line-id]');
+    const line = row ? linesById.get(row.getAttribute('data-line-id')) : null;
+    const source = linkSourceRef.current;
+
+    return line && source && line.id !== source.id && canLinkLines(source, line) ? line : null;
+  };
+
+  useEffect(() => {
+    if (!linkSource) return undefined;
+
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') cancelLink();
+    };
+
+    // While dragging, scroll the page when the pointer is near the top or bottom edge.
+    const onDocumentDragOver = (event) => {
+      const edge = 90;
+
+      if (event.clientY < edge) window.scrollBy(0, -Math.ceil((edge - event.clientY) / 3));
+      else if (event.clientY > window.innerHeight - edge) window.scrollBy(0, Math.ceil((event.clientY - (window.innerHeight - edge)) / 3));
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('dragover', onDocumentDragOver);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('dragover', onDocumentDragOver);
+    };
+  }, [linkSource]);
+
+  const tbodyLinkProps = canDragLinks
+    ? {
+      onDragEnter: (event) => {
+        if (targetFromEvent(event)) event.preventDefault();
+      },
+      onDragOver: (event) => {
+        const target = targetFromEvent(event);
+
+        if (!target) return;
+
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        if (hoverTargetId !== target.id) setHoverTargetId(target.id);
+      },
+      onDrop: (event) => {
+        const target = targetFromEvent(event);
+
+        event.preventDefault();
+        finishLink(target);
+      },
+      onClick: (event) => {
+        if (linkMode !== 'click') return;
+        if (event.target?.closest?.('button, a, input, select, textarea')) return;
+
+        const target = targetFromEvent(event);
+
+        if (target) finishLink(target);
+      },
+    }
+    : {};
 
   return (
     <div className="pdt-wrapper">
@@ -412,6 +513,30 @@ export default function PODetailTable({
         </div>
       )}
 
+      {showLinkTip && (
+        <div className="pdt-link-tip">
+          Tip: drag a <strong>Missing QB</strong> row onto a <strong>Missing PDF</strong> row (or the other way), or press <strong>Link</strong> on a row and then click the row it matches.
+        </div>
+      )}
+
+      {linkSource && (
+        <div className="pdt-link-banner" role="status">
+          <span>
+            Linking{' '}
+            <strong>
+              {linkSource.status === 'missing-qb'
+                ? `vendor line ${linkSource.pdfLineNumber}`
+                : `QB line ${linkSource.poLineNumber}`}
+            </strong>
+            {' '}- {linkMode === 'drag' ? 'drop it on' : 'click'} a highlighted{' '}
+            {linkSource.status === 'missing-qb' ? 'Missing PDF (QuickBooks)' : 'Missing QB (vendor)'} row. Scroll freely; press Esc to cancel.
+          </span>
+          <button className="pdt-bulk-btn pdt-bulk-btn--secondary" type="button" onClick={cancelLink}>
+            Cancel
+          </button>
+        </div>
+      )}
+
       <div className="pdt-scroll">
         <table className="pdt-table">
           <thead>
@@ -437,7 +562,7 @@ export default function PODetailTable({
               {hasActionColumn && <th>Action</th>}
             </tr>
           </thead>
-          <tbody>
+          <tbody {...tbodyLinkProps}>
             {lines.length === 0 ? (
               <tr>
                 <td colSpan={columnCount} className="pdt-empty">
@@ -460,11 +585,41 @@ export default function PODetailTable({
                 }
 
                 const isIssueSelected = selectedIssueLineIdSet.has(line.id);
+                const isDraggable = canDragLinks && isLinkableLine(line);
+                const isDropTarget = Boolean(linkSource) && linkSource.id !== line.id && canLinkLines(linkSource, line);
+                const candidateScore = isDropTarget ? linkCandidateScore(linkSource, line) : 0;
+                const dragProps = isDraggable
+                  ? {
+                    draggable: true,
+                    title: 'Drag onto a row from the other document to link them',
+                    onDragStart: (event) => {
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData('text/plain', String(line.id));
+                      linkSourceRef.current = line;
+                      // Update the table after the browser has started the drag.
+                      window.requestAnimationFrame(() => startLink(line, 'drag'));
+                    },
+                    onDragEnd: () => {
+                      if (linkSourceRef.current?.id === line.id) cancelLink();
+                    },
+                  }
+                  : {};
 
                 return (
                   <tr
                     key={line.id ?? i}
-                    className={`pdt-row pdt-row--${line.status}${isIssueSelected ? ' pdt-row--issue-selected' : ''}`}
+                    className={[
+                      'pdt-row',
+                      `pdt-row--${line.status}`,
+                      isIssueSelected ? 'pdt-row--issue-selected' : '',
+                      isDraggable ? 'pdt-row--draggable' : '',
+                      linkSource?.id === line.id ? 'pdt-row--dragging' : '',
+                      isDropTarget ? 'pdt-row--drop-target' : '',
+                      isDropTarget && candidateScore === 2 ? 'pdt-row--drop-best' : '',
+                      isDropTarget && hoverTargetId === line.id ? 'pdt-row--drop-hover' : '',
+                    ].filter(Boolean).join(' ')}
+                    data-line-id={String(line.id)}
+                    {...dragProps}
                   >
                     <IssueSelectionCell
                       disabled={selectionDisabled}
@@ -484,8 +639,13 @@ export default function PODetailTable({
                       <span className="pdt-muted">-</span>
                     )}
                   </td> */}
-                    <td>
+                    <td className="pdt-issue-cell">
                       <span className="pdt-issue-type">{line.issueType ?? '-'}</span>
+                      {isDropTarget && candidateScore > 0 && (
+                        <div className="pdt-link-candidate">
+                          {candidateScore === 2 ? 'Same qty & price' : 'Same qty or price'}
+                        </div>
+                      )}
                       {reviewsByKey?.get(buildReviewKey(line)) && (
                         <div className="pdt-review-badge" title={reviewsByKey.get(buildReviewKey(line)).note || ''}>
                           Reviewed: {formatReviewSummary(reviewsByKey.get(buildReviewKey(line)))}
@@ -519,6 +679,17 @@ export default function PODetailTable({
                             line={line}
                             onEditQuickBooksLine={onEditQuickBooksLine}
                           />
+                          {isDraggable && (
+                            // Always rendered (disabled while linking) so rows never change height mid-drag.
+                            <button
+                              className="pdt-action-btn pdt-action-btn--review"
+                              disabled={bulkSelectionDisabled || (Boolean(linkSource) && linkSource.id !== line.id)}
+                              type="button"
+                              onClick={() => (linkSource?.id === line.id ? cancelLink() : startLink(line, 'click'))}
+                            >
+                              {linkSource?.id === line.id ? 'Cancel' : 'Link'}
+                            </button>
+                          )}
                           {onReviewLine && isReviewableLine(line) && (
                             <button
                               className="pdt-action-btn pdt-action-btn--review"

@@ -1,10 +1,15 @@
-// Statuses: matched | suggested | price-issue | qty-issue | qty-price-issue | description-issue | missing-qb | missing-pdf | review
+// Statuses: matched | linked | suggested | price-issue | qty-issue | qty-price-issue | description-issue | missing-qb | missing-pdf | review
 
 const MATCH_STATUS_CONFIG = {
   matched: {
     label: 'Matched',
     icon: 'OK',
     className: 'msb--matched',
+  },
+  linked: {
+    label: 'Linked',
+    icon: '=',
+    className: 'msb--linked',
   },
   suggested: {
     label: 'AI Suggested',

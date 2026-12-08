@@ -389,6 +389,27 @@ test('Part 2 §23: "Attach Normalization Rules" passes database rules, or falls 
   assert.match(empty.json.normalization_rules_load_error, /No rules/);
 });
 
+test('PO 33986: OREPac TS100 L 1 + R 2 = vendor 3 (MTL = steel), and ONE LITE = 1-LITE door', () => {
+  const result = reconcile({
+    supplier: 'OrePac Building Products',
+    pdf: [
+      pdfLine('1', '2/8 x 6/8 x 1-3/4" TS100 TRAD ST Flush Double Bore Hinge Prep TS28100U1-005264-4716', 3, 131.5, 'TSTF28DH'),
+      pdfLine('2', '2/6 x 6/8 x 1-3/8 1501 Primed Ovolo Sticking One Lite Clear SG', 1, 127, '1501PROV2668'),
+    ],
+    qb: [
+      qbLine('2', '2-8 X 6-8 X 1-3/4" THERMATRU TS100 MTL FLUSH D/B SI | Hand: L | Qty: 1', 1, 131.5),
+      qbLine('3', '2-8 X 6-8 X 1-3/4" THERMATRU TS100 MTL FLUSH D/B SI | Hand: R | Qty: 2', 2, 131.5),
+      qbLine('4', '2-6 X 6-8 X 1-3/8" 1-LITE WOOD CLEAR GLASS OVOLO STICKING X BOOK', 1, 127),
+    ],
+  });
+
+  assert.equal(result.discrepancias.length, 0);
+  assert.equal(result.matched_lines.length, 2);
+  assert.equal(rowForPdf(result, '1').qb_qty, 3);
+  assert.equal(result.line_attributes.qb['2'].material, 'STEEL');
+  assert.equal(result.line_attributes.pdf['2'].category, 'INTERIOR_DOOR');
+});
+
 let failed = 0;
 
 for (const { name, fn } of tests) {
