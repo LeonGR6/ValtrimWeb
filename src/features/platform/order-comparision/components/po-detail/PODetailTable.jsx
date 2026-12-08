@@ -1,4 +1,9 @@
 import MatchStatusBadge from './MatchStatusBadge.jsx';
+import {
+  buildReviewKey,
+  formatReviewSummary,
+  isReviewableLine,
+} from '../../utils/reconciliationReviews.js';
 import '../../../../../styles/poDetail.css';
 
 const parseMoneyValue = (value) => {
@@ -316,8 +321,10 @@ export default function PODetailTable({
   onOpenIssueEmailComposer,
   onToggleAllIssueLines,
   onToggleIssueLine,
+  onReviewLine,
   readOnly = false,
   reportableIssueLineIds = [],
+  reviewsByKey = null,
   selectedIssueLineIds = [],
   totalResults = 0,
 }) {
@@ -471,6 +478,11 @@ export default function PODetailTable({
                   </td> */}
                     <td>
                       <span className="pdt-issue-type">{line.issueType ?? '-'}</span>
+                      {reviewsByKey?.get(buildReviewKey(line)) && isReviewableLine(line) && (
+                        <div className="pdt-review-badge" title={reviewsByKey.get(buildReviewKey(line)).note || ''}>
+                          Reviewed: {formatReviewSummary(reviewsByKey.get(buildReviewKey(line)))}
+                        </div>
+                      )}
                     </td>
                     {/* <td><EmptyCell value={line.itemId} /></td> */}
                     <td><EmptyCell value={line.pdfLineNumber} /></td>
@@ -490,11 +502,23 @@ export default function PODetailTable({
                     <td>{line.vendorShipDate ?? '-'}</td>
                     {hasActionColumn && (
                       <td>
-                        <ActionButton
-                          disabled={bulkSelectionDisabled}
-                          line={line}
-                          onEditQuickBooksLine={onEditQuickBooksLine}
-                        />
+                        <div className="pdt-action-stack">
+                          <ActionButton
+                            disabled={bulkSelectionDisabled}
+                            line={line}
+                            onEditQuickBooksLine={onEditQuickBooksLine}
+                          />
+                          {onReviewLine && isReviewableLine(line) && (
+                            <button
+                              className="pdt-action-btn pdt-action-btn--review"
+                              disabled={bulkSelectionDisabled}
+                              type="button"
+                              onClick={() => onReviewLine(line)}
+                            >
+                              {reviewsByKey?.get(buildReviewKey(line)) ? 'Change review' : 'Review'}
+                            </button>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>

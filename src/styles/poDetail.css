@@ -1733,3 +1733,88 @@ body.dark-mode .pdt-row--suggested td {
 
 .msb--review        { background: #e2e8f0; color: #334155; }
 .msb--review .msb-icon { background: #64748b; color: #fff; }
+
+/* Phase 3a: employee review decisions (requirements part 2, section 24). */
+.pdt-action-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.pdt-review-badge {
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--tab-bg);
+  border: 1px solid var(--card-border);
+  color: var(--text-main);
+  font-size: 12px;
+  line-height: 1.35;
+  max-width: 220px;
+}
+
+.pdt-review-modal {
+  display: flex;
+  flex-direction: column;
+  max-height: 92vh;
+}
+
+.pdt-review-modal .pdt-edit-body {
+  overflow-y: auto;
+}
+
+.pdt-review-issue,
+.pdt-review-current {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin: 10px 0;
+}
+
+.pdt-review-current {
+  color: var(--text-main);
+}
+
+.pdt-review-options {
+  border: 0;
+  margin: 12px 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.pdt-review-options legend {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--text-main);
+}
+
+.pdt-review-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.pdt-review-option input {
+  margin-top: 3px;
+}
+
+.pdt-review-option span {
+  display: grid;
+  gap: 2px;
+}
+
+.pdt-review-option small {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.pdt-review-option--selected {
+  border-color: var(--input-border);
+  background: var(--tab-bg);
+}

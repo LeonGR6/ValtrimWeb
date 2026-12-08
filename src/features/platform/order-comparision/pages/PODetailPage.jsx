@@ -7,9 +7,17 @@ import { useToast } from '../../../../contexts/ToastContext.jsx';
 import PODetailHeader from '../components/po-detail/PODetailHeader.jsx';
 import PONotesPanel from '../components/po-detail/PONotesPanel.jsx';
 import PODetailTable from '../components/po-detail/PODetailTable.jsx';
+import ReviewDecisionModal from '../components/po-detail/ReviewDecisionModal.jsx';
+import {
+  buildReviewKey,
+  buildReviewPayload,
+  latestReviewsByKey,
+} from '../utils/reconciliationReviews.js';
 import { getPersistenceNotifications } from '../utils/reconciliationNotifications.js';
 import {
+  createReconciliationReview,
   fetchCurrentPurchaseOrderPdf,
+  fetchReconciliationReviews,
   fetchPurchaseOrderByPoNumber,
   formatDisplayDate,
   formatDisplayDateTime,
@@ -985,6 +993,9 @@ export default function PODetailPage() {
     isOpen: false,
     url: '',
   });
+  const [reviews, setReviews] = useState([]);
+  const [reviewLoadError, setReviewLoadError] = useState('');
+  const [reviewState, setReviewState] = useState({ error: '', isSaving: false, line: null });
   const persistedNote = order?.note || '';
 
   const refreshPurchaseOrderDetails = useCallback(async () => {
@@ -1074,6 +1085,75 @@ export default function PODetailPage() {
       ignore = true;
     };
   }, [location.key, location.state, poId]);
+
+  useEffect(() => {
+    let ignore = false;
+
+    const loadReviews = async () => {
+      try {
+        const rows = await fetchReconciliationReviews(poId);
+
+        if (!ignore) {
+          setReviews(rows);
+          setReviewLoadError('');
+        }
+      } catch (error) {
+        console.error('Error loading review decisions:', error);
+
+        if (!ignore) {
+          setReviews([]);
+          setReviewLoadError('Review decisions could not be loaded.');
+        }
+      }
+    };
+
+    loadReviews();
+
+    return () => {
+      ignore = true;
+    };
+  }, [poId]);
+
+  const reviewsByKey = latestReviewsByKey(reviews);
+
+  const handleReviewLine = (line) => {
+    setReviewState({ error: '', isSaving: false, line });
+  };
+
+  const handleCloseReview = () => {
+    setReviewState((current) => (current.isSaving ? current : { error: '', isSaving: false, line: null }));
+  };
+
+  const handleSaveReview = async ({ decision, note }) => {
+    const { line } = reviewState;
+
+    if (!line) return;
+
+    setReviewState((current) => ({ ...current, error: '', isSaving: true }));
+
+    try {
+      const payload = buildReviewPayload({ decision, line, note, order });
+      const saved = await createReconciliationReview(payload);
+
+      setReviews((current) => [saved, ...current]);
+      setReviewState({ error: '', isSaving: false, line: null });
+      addToast({
+        tone: 'success',
+        title: 'Review saved',
+        message: decision === 'SAME_PRODUCT_PERMANENT'
+          ? 'Saved as a proposed rule. It needs approval before it is used in future comparisons.'
+          : `Decision saved for PO ${poId}.`,
+      });
+    } catch (error) {
+      console.error('Error saving review decision:', error);
+
+      setReviewState((current) => ({
+        ...current,
+        error: error.message || 'Could not save the review decision.',
+        isSaving: false,
+      }));
+    }
+  };
 
   const { po, lines, totalResults } = buildDetailFromOrder(order, poId);
   const priceOnlyRateFixLines = lines.filter((line) => (
@@ -1907,6 +1987,9 @@ export default function PODetailPage() {
             onReset={canManagePurchaseOrders ? handleResetNote : undefined}
             onSave={canManagePurchaseOrders ? handleSaveNote : undefined}
           />
+          {reviewLoadError && (
+            <div className="order-state order-state--error">{reviewLoadError}</div>
+          )}
           <PODetailTable
             bulkApplicableLineIds={priceOnlyRateFixIds}
             bulkSelectionDisabled={bulkRateUpdateState.isSaving}
@@ -1914,6 +1997,8 @@ export default function PODetailPage() {
             issueSelectionDisabled={vendorIssueEmailDraft.isSending}
             lines={lines}
             readOnly={!canManagePurchaseOrders}
+            reviewsByKey={reviewsByKey}
+            onReviewLine={canManagePurchaseOrders ? handleReviewLine : undefined}
             onApplyBulkRateFixes={canManagePurchaseOrders ? handleApplySelectedRateFixes : undefined}
             onClearIssueSelection={canManagePurchaseOrders ? handleClearVendorIssueSelection : undefined}
             onEditQuickBooksLine={canManagePurchaseOrders ? handleEditQbLine : undefined}
@@ -2130,6 +2215,18 @@ export default function PODetailPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {canManagePurchaseOrders && reviewState.line && (
+        <ReviewDecisionModal
+          key={buildReviewKey(reviewState.line)}
+          currentReview={reviewsByKey.get(buildReviewKey(reviewState.line)) || null}
+          error={reviewState.error}
+          isSaving={reviewState.isSaving}
+          line={reviewState.line}
+          onClose={handleCloseReview}
+          onSave={handleSaveReview}
+        />
       )}
 
       {canManagePurchaseOrders && editingQbLine && (

@@ -317,6 +317,33 @@ export const fetchPurchaseOrderByPoNumber = async (poNumber) => {
   return rows[0] ? normalizePurchaseOrderRow(rows[0]) : null;
 };
 
+// Employee decisions on discrepancy rows (requirements part 2, section 24). Append-only.
+export const fetchReconciliationReviews = async (poNumber) => {
+  const filter = encodeURIComponent(String(poNumber));
+
+  const rows = await requestSupabase(
+    `reconciliation_reviews?select=*&po_number=eq.${filter}&order=created_at.desc`
+  );
+
+  return Array.isArray(rows) ? rows : [];
+};
+
+export const createReconciliationReview = async (review) => {
+  const rows = await requestSupabase('reconciliation_reviews?select=*', {
+    method: 'POST',
+    headers: {
+      Prefer: 'return=representation',
+    },
+    body: JSON.stringify(review),
+  });
+
+  if (!rows?.[0]) {
+    throw new Error('Could not save the review decision.');
+  }
+
+  return rows[0];
+};
+
 export const updatePurchaseOrderWorkflowStatus = async (poNumber, workflowStatus) => {
   const filter = encodeURIComponent(String(poNumber));
   const rows = await requestSupabase(`purchase_orders?po_number=eq.${filter}&select=*`, {
