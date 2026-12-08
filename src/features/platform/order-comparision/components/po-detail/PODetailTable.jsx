@@ -226,15 +226,25 @@ const UNVERIFIED_FIELD_LABELS = {
   material: 'material',
   bore_prep: 'bore',
   slat_direction: 'slat direction',
+  swing: 'swing',
+  edge_prep: 'door prep',
   core: 'core',
+  door_model: 'model',
+  jamb_depth: 'jamb depth',
+  casing_profile: 'casing profile',
   hardware_finish: 'finish',
+};
+
+const UNVERIFIED_TOLERANCE_LABELS = {
+  actual_height: '1/8"',
+  jamb_depth: '1/16"',
 };
 
 const formatUnverifiedAttribute = (attribute) => {
   const label = UNVERIFIED_FIELD_LABELS[attribute.field] || String(attribute.field || '').replaceAll('_', ' ');
 
   if (attribute.stated_by === 'BOTH') {
-    return `${label} differs by up to 1/8" (${attribute.value})`;
+    return `${label} differs by up to ${UNVERIFIED_TOLERANCE_LABELS[attribute.field] || 'the allowed tolerance'} (${attribute.value})`;
   }
 
   const source = attribute.stated_by === 'QUICKBOOKS' ? 'QuickBooks' : 'vendor';

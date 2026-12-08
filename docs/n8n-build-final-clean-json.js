@@ -161,6 +161,7 @@ const TYPE_DISCREPANCY_CLASSES = {
   LINE_NOT_FOUND_IN_PDF: ['MISSING PRODUCT'],
   REQUIRES_CONFIRMATION: ['REQUIRES CONFIRMATION'],
   MISSING_ASSEMBLY_COMPONENT: ['MISSING ASSEMBLY COMPONENT'],
+  BYPASS_HANDING_IMBALANCE: ['BYPASS HANDING IMBALANCE'],
   DESCRIPTION_MISMATCH: ['PRODUCT MODEL MISMATCH'],
 };
 
@@ -246,6 +247,7 @@ function cleanComparisonLine(line) {
       pdf_value: difference.pdf_value,
       qb_value: difference.qb_value,
       discrepancy_class: difference.discrepancy_class,
+      pending_alias_rule: difference.pending_alias_rule,
     })),
     discrepancy_classes: discrepancyClasses(line),
     unverified_attributes: compactArray(line.unverified_attributes).map((attribute) => compactObject({
@@ -254,6 +256,7 @@ function cleanComparisonLine(line) {
       value: attribute.value,
     })),
     price_missing: line.price_missing === true ? true : undefined,
+    applied_rules: compactArray(line.applied_rules),
 
     match_score: isMatched ? line.match_score : undefined,
     match_similarity: isMatched ? line.match_similarity : undefined,
@@ -352,6 +355,9 @@ return [{
     vendor_name: data.supplier,
     vendor_key: data.vendor_key,
     vendor_canonical_name: data.vendor_canonical_name,
+    normalization_rule_source: data.normalization_rule_source,
+    normalization_rules_load_error: data.normalization_rules_load_error || undefined,
+    normalization_rules_applied: compactArray(data.normalization_rules_applied),
     job: data.job,
     phaseLots: data.phaseLots,
     required_date: data.required_date,

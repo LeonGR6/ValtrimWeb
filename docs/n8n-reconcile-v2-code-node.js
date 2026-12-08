@@ -12,6 +12,9 @@ const ACTUAL_DIMENSION_TOL_INCHES = 1 / 32;
 // A height stated as the door size (e.g. Woodgrain 6/7-1/4) may differ from the QuickBooks actual
 // height by up to 1/8"; the difference is reported as unverified. A carpet cut must match exactly.
 const DOOR_SIZE_HEIGHT_TOL_INCHES = 0.125;
+// Jamb depths within 1/16" (e.g. vendor 4-13/16 vs QuickBooks 4-3/4) are reported as unverified,
+// pending Valtrim's confirmation; larger differences are a DIMENSION MISMATCH.
+const JAMB_DEPTH_TOL_INCHES = 1 / 16;
 const DOOR_CATEGORIES = new Set(['INTERIOR_DOOR', 'ENTRY_UNIT']);
 const OPENING_CATEGORIES = new Set(['INTERIOR_DOOR', 'ENTRY_UNIT', 'PREFIT_JAMB', 'CASED_OPENING']);
 const VENDOR_PROFILES = [
@@ -71,6 +74,224 @@ const KWIKSET_CODE_TOKENS = [
   'ZWAVE', 'STRKP', 'RCAL', 'UNIV', 'CEXJ', 'LRL', 'HFL', 'CNT', 'AMD', 'RDT', 'SQT',
   'SMT', 'RBP', 'RCS', 'KA3', 'CP', 'RH', 'LH', 'K4', 'J',
 ];
+
+// Requirements part 2, section 23: vendor and manufacturer rules kept as data, with the audit
+// fields the client asked for. Only APPROVED rules change a comparison. A PENDING_VERIFICATION
+// alias never creates a match; it only explains why a line requires confirmation.
+// input.normalization_rules (loaded from the database) overrides a default rule with the same
+// rule_id, or adds DOOR_MODEL_ALIAS rules.
+const DEFAULT_NORMALIZATION_RULES = [
+  {
+    rule_id: 'METAL-HANDING-001',
+    vendors: [],
+    category: 'DOORS',
+    kind: 'HANDING_CONVERSION',
+    original: ['RH METAL', 'LH METAL', 'RIGHT HAND METAL ACTIVE', 'LEFT HAND METAL ACTIVE', 'METAL HANDING'],
+    normalized: 'Reverse to Valtrim wood handing (RH METAL = L, LH METAL = R)',
+    conditions: 'Only when metal handing is stated explicitly; wood handing is never reversed; never reversed twice.',
+    exceptions: 'Therma-Tru and Timely entry units keep their reverse-hand rule.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 7', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'LOUVER-SLAT-SWING-001',
+    vendors: [],
+    category: 'INTERIOR_DOOR_LOUVER',
+    kind: 'SWING_CONVERSION',
+    original: ['SLATS DOWN', 'LOUVERS DOWN', 'SLATS UP', 'LOUVERS UP'],
+    normalized: 'SLATS/LOUVERS DOWN = S/O; SLATS/LOUVERS UP = S/I',
+    conditions: 'Louver doors: slat orientation controls the swing; vendor INSWING/OUTSWING is ignored.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 9', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'ELEL-SWING-001',
+    vendors: ['EL_AND_EL'],
+    category: 'DOORS',
+    kind: 'SWING_CONVERSION',
+    original: ['OUTSWING', 'INSWING'],
+    normalized: 'OUTSWING = S/I; INSWING = S/O',
+    conditions: 'Non-louver doors only.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 8', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'MIRROR-TYCO7000-001',
+    vendors: ['TM_COBB', 'HALEY'],
+    category: 'INTERIOR_DOOR',
+    kind: 'DOOR_MODEL_ALIAS',
+    original: ['TYCO7000 MIRROR', 'TYCO 7000 MIRROR'],
+    normalized: '2_SIDED_MIRROR',
+    conditions: 'Mirror doors only. IS-1 used as a handing designation on another door is not a mirror.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 5', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'TMCOBB-HALEY-BYPASS-HANDING-001',
+    vendors: ['TM_COBB', 'HALEY'],
+    category: 'INTERIOR_DOOR',
+    kind: 'BYPASS_HANDING_SPLIT',
+    original: ['Vendor LH and RH bypass door lines'],
+    normalized: 'One combined QuickBooks quantity; vendor LH quantity must equal RH quantity',
+    conditions: 'Per door size, model, core, thickness and machining. Odd quantities or missing vendor handing require confirmation.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 6', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'OREPAC-REVERSIBLE-001',
+    vendors: ['OREPAC'],
+    category: 'DOORS',
+    kind: 'HANDING_NOT_REQUIRED',
+    original: ['TS100 TRAD ST', 'S100 SMOOTH STAR FLUSH', 'S84800 CRAFTSMAN SHAKER', 'Other reversible doors'],
+    normalized: 'Handing ignored; left- and right-hand quantities combined',
+    conditions: 'Not applied to CCR doors or 1-Lite doors (S2000 / S8000 with LE), which keep handing validation.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 10', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'BOOK-PREP-001',
+    vendors: [],
+    category: 'INTERIOR_DOOR',
+    kind: 'PREP_ALIAS',
+    original: ['SQUARE EDGE, DBL BOTTOM', 'SQUARE EDGE, DOUBLE BOTTOM', 'SQ EDGE, DBL BOTTOM'],
+    normalized: 'BOOK',
+    conditions: 'Door preparation only. Hollow-core versus solid-core differences are still reported.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 12', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'WOODGRAIN-CARRARA-001',
+    vendors: ['WOODGRAIN'],
+    category: 'INTERIOR_DOOR',
+    kind: 'DOOR_MODEL_ALIAS',
+    original: ['2PNL SQ', '2 PANEL SQUARE TOP'],
+    normalized: 'CARRARA',
+    inferred: true,
+    conditions: 'Approved Woodgrain product only. Similar panel designs from other vendors are not mapped.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 13', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'WOODGRAIN-BYPASS-BORE-THRU-001',
+    vendors: ['WOODGRAIN'],
+    category: 'INTERIOR_DOOR',
+    kind: 'PREP_ALIAS',
+    original: ['BIPASS PREP / BORE THRU', 'BIPASS DOOR PREP / BORE HOLE ALL THE WAY THRU DOOR'],
+    normalized: 'S/B (Valtrim bypass bore preparation)',
+    conditions: 'Woodgrain bypass doors whose vendor line states BIPASS PREP. Other bore-through operations are not treated as a single bore.',
+    approval_status: 'APPROVED', approved_by: 'Valtrim requirements part 2, section 13', approval_date: '2026-12-08', version: 1,
+  },
+  {
+    rule_id: 'CAIMAN-001',
+    vendors: [],
+    category: 'INTERIOR_DOOR',
+    kind: 'DOOR_MODEL_ALIAS',
+    original: ['2 PANEL CURVE TOP SMOOTH HC'],
+    normalized: 'CAIMAN',
+    inferred: true,
+    conditions: 'After model verification.',
+    approval_status: 'PENDING_VERIFICATION', approved_by: null, approval_date: null, version: 1,
+  },
+  {
+    rule_id: 'ELEL-WDLL-730-001',
+    vendors: ['EL_AND_EL'],
+    category: 'INTERIOR_DOOR_LOUVER',
+    kind: 'DOOR_MODEL_ALIAS',
+    original: ['WDLL'],
+    raw_model: 'WDLL',
+    normalized: '730',
+    conditions: 'MDF #730 Full Louver, after model verification.',
+    approval_status: 'PENDING_VERIFICATION', approved_by: null, approval_date: null, version: 1,
+  },
+];
+
+function asList(value) {
+  if (Array.isArray(value)) return value.filter((entry) => entry !== null && entry !== undefined && entry !== '');
+  if (value === null || value === undefined || value === '') return [];
+
+  return [value];
+}
+
+function normalizeRuleRecord(record) {
+  return {
+    ...record,
+    rule_id: String(record.rule_id || '').trim(),
+    vendors: asList(record.vendors ?? record.vendor_keys).map((vendor) => String(vendor).toUpperCase()),
+    original: asList(record.original ?? record.original_terms).map(String),
+    approval_status: String(record.approval_status || 'PENDING_VERIFICATION').toUpperCase(),
+    version: record.version ?? 1,
+  };
+}
+
+// Database rows use vendor_keys / original_terms; only columns present in the row override a default.
+function canonicalRuleOverride(record) {
+  const override = {};
+  const copy = (target, ...sources) => {
+    for (const source of sources) {
+      if (Object.prototype.hasOwnProperty.call(record, source) && record[source] !== undefined) {
+        override[target] = record[source];
+        return;
+      }
+    }
+  };
+
+  copy('rule_id', 'rule_id');
+  copy('kind', 'kind');
+  copy('vendors', 'vendors', 'vendor_keys');
+  copy('category', 'category');
+  copy('original', 'original', 'original_terms');
+  copy('normalized', 'normalized');
+  copy('raw_model', 'raw_model');
+  copy('inferred', 'inferred');
+  copy('conditions', 'conditions');
+  copy('exceptions', 'exceptions');
+  copy('approval_status', 'approval_status');
+  copy('approved_by', 'approved_by');
+  copy('approval_date', 'approval_date');
+  copy('version', 'version');
+
+  if (override.kind) override.kind = String(override.kind).toUpperCase();
+
+  return override;
+}
+
+function buildRuleSet() {
+  const rules = new Map(DEFAULT_NORMALIZATION_RULES.map((rule) => [rule.rule_id, normalizeRuleRecord(rule)]));
+  const overrides = Array.isArray(input.normalization_rules) ? input.normalization_rules : [];
+
+  for (const record of overrides) {
+    if (!record || !record.rule_id) continue;
+
+    const override = canonicalRuleOverride(record);
+    const current = rules.get(String(override.rule_id).trim());
+
+    if (current) {
+      // The behavior of a built-in rule is fixed by code; the database controls its approval and terms.
+      rules.set(current.rule_id, normalizeRuleRecord({ ...current, ...override, kind: current.kind }));
+    } else if (override.kind === 'DOOR_MODEL_ALIAS' && hasValue(override.normalized)) {
+      rules.set(String(override.rule_id).trim(), normalizeRuleRecord(override));
+    }
+  }
+
+  return rules;
+}
+
+const NORMALIZATION_RULES = buildRuleSet();
+const RULE_SOURCE = Array.isArray(input.normalization_rules) && input.normalization_rules.length ? 'DATABASE' : 'DEFAULT';
+// Section 25, step 2: the vendor is identified before any line is normalized.
+const VENDOR = resolveVendor();
+
+function ruleAppliesToVendor(rule, vendorKey) {
+  return !rule.vendors.length || rule.vendors.includes(vendorKey);
+}
+
+function ruleEnabled(ruleId, vendorKey) {
+  const rule = NORMALIZATION_RULES.get(ruleId);
+
+  return Boolean(rule && rule.approval_status === 'APPROVED' && ruleAppliesToVendor(rule, vendorKey));
+}
+
+function phrasePattern(phrase) {
+  const tokens = String(phrase)
+    .toUpperCase()
+    .split(/[\s,/]+/)
+    .filter(Boolean)
+    .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+  return tokens.length ? new RegExp(`(?:^|[^A-Z0-9])${tokens.join('[\\s,/-]*')}(?=[^A-Z0-9]|$)`) : null;
+}
 
 function toNumber(value) {
   const n = Number(String(value ?? '').replace(/[^0-9.-]/g, ''));
@@ -297,7 +518,7 @@ function extractBorePrep(description) {
     found.add('NO_BORE');
   }
 
-  if (/(^|[^A-Z0-9])S\/B([^A-Z0-9]|$)|\bSB\b|\bSINGLE\s+BORE\b/.test(value)) {
+  if (/(^|[^A-Z0-9])S\/B([^A-Z0-9]|$)|\bSB\b|\bSINGLE\s+BORE\b|\bSGL\s+BORE\b/.test(value)) {
     found.add('SINGLE_BORE');
   }
 
@@ -306,6 +527,100 @@ function extractBorePrep(description) {
   }
 
   return singleFound(found);
+}
+
+function isBypassDoorText(description) {
+  return /\b(?:BYPASS|BIPASS|BI-PASS)\b/.test(cleanText(description));
+}
+
+function isBoreThruText(description) {
+  return /\bBORE\s+THRU\b|\bBORE\s+THROUGH\b|\bBORE\s+HOLE\s+ALL\s+THE\s+WAY\s+THRU\b/.test(cleanText(description));
+}
+
+// Book doors (requirements part 2, section 12).
+const BOOK_VENDOR_PATTERN = /\b(?:SQUARE|SQ)(?:[\s,]+EDGE)?[\s,]+(?:FIBER[\s,]+)?(?:DBL|DOUBLE)\s+BOTTOM\b/;
+
+function stripBookPhrases(description) {
+  return cleanText(description).replace(BOOK_VENDOR_PATTERN, ' ');
+}
+
+function extractEdgePrep(description, side, vendorKey) {
+  const value = cleanText(description);
+
+  if (side === 'qb') return /\bBOOK\b/.test(value) ? { value: 'BOOK', rule: null } : null;
+  if (BOOK_VENDOR_PATTERN.test(value) && ruleEnabled('BOOK-PREP-001', vendorKey)) {
+    return { value: 'BOOK', rule: 'BOOK-PREP-001' };
+  }
+
+  return null;
+}
+
+// Swing direction in Valtrim notation: S/I or S/O (requirements part 2, sections 8 and 9).
+function extractStatedSwing(description) {
+  const value = cleanText(description);
+  const found = new Set();
+
+  if (/(^|[^A-Z0-9])S\/I([^A-Z0-9]|$)|\bSI\b|\bSWING[\s-]*IN\b/.test(value)) found.add('S/I');
+  if (/(^|[^A-Z0-9])S\/O([^A-Z0-9]|$)|\bSO\b|\bSWING[\s-]*OUT\b/.test(value)) found.add('S/O');
+
+  return found.size > 1 ? 'CONTRADICTORY' : singleFound(found);
+}
+
+function extractVendorSwingWord(description) {
+  const value = cleanText(description);
+  const found = new Set();
+
+  if (/\bIN[\s-]*SWING\b/.test(value)) found.add('INSWING');
+  if (/\bOUT[\s-]*SWING\b/.test(value)) found.add('OUTSWING');
+
+  return found.size > 1 ? 'CONTRADICTORY' : singleFound(found);
+}
+
+function slatSwing(slatDirection) {
+  if (slatDirection === 'DOWN') return 'S/O';
+  if (slatDirection === 'UP') return 'S/I';
+
+  return null;
+}
+
+function extractSwing(description, side, { isLouver, slatDirection, vendorKey }) {
+  if (side === 'pdf') {
+    if (isLouver) {
+      return ruleEnabled('LOUVER-SLAT-SWING-001', vendorKey) && slatDirection
+        ? { value: slatSwing(slatDirection), rule: 'LOUVER-SLAT-SWING-001' }
+        : null;
+    }
+
+    if (ruleEnabled('ELEL-SWING-001', vendorKey)) {
+      const word = extractVendorSwingWord(description);
+
+      if (word === 'OUTSWING') return { value: 'S/I', rule: 'ELEL-SWING-001' };
+      if (word === 'INSWING') return { value: 'S/O', rule: 'ELEL-SWING-001' };
+      if (word === 'CONTRADICTORY') return { value: 'CONTRADICTORY', rule: 'ELEL-SWING-001' };
+    }
+
+    return null;
+  }
+
+  // QuickBooks already uses Valtrim notation. Swing is only compared where a vendor rule
+  // defines the conversion (louver doors, EL & EL).
+  if (!isLouver && vendorKey !== 'EL_AND_EL') return null;
+
+  const stated = extractStatedSwing(description);
+  const fromSlats = isLouver ? slatSwing(slatDirection) : null;
+
+  if (stated && fromSlats && stated !== fromSlats) return { value: 'CONTRADICTORY', rule: null };
+  if (stated) return { value: stated, rule: null };
+  if (fromSlats) return { value: fromSlats, rule: 'LOUVER-SLAT-SWING-001' };
+
+  return null;
+}
+
+// OREPac reversible doors (requirements part 2, section 10).
+function orepacRequiresHanding(description) {
+  const value = cleanText(description);
+
+  return /\bCCR\b|\bS2000\b|\bS8000\b|\b1[\s-]*LITE\b|\bFULL\s+LITE\b|\bLE\b|\bLOW[\s-]*E\b/.test(value);
 }
 
 function extractSlatDirection(description) {
@@ -494,13 +809,23 @@ function extractPrimarySize(description) {
     .replace(/"/g, '');
 
   let match = value.match(
-    /\b([1-9])\s*[/-]\s*(\d{1,2}(?:-\d+\/\d+)?)\s*X\s*([1-9])\s*[/-]\s*(\d{1,2}(?:-\d+\/\d+)?(?:\s+\d+\/\d+)?)\b/
+    /\b([1-9])\s*[/-]\s*(\d{1,2}(?:-\d+\/\d+)?)\s*X\s*([1-9])\s*[/-]\s*(\d{1,2}(?:-\d+\/\d+)?(?:\s+\d+\/\d+)?)(?![0-9/])/
   );
 
   if (!match) {
     match = value.match(
-      /\b([1-9])\s*[/-]\s*(\d{1,2}(?:-\d+\/\d+)?)\s+([1-9])\s*[/-]\s*(\d{1,2}(?:-\d+\/\d+)?(?:\s+\d+\/\d+)?)\b/
+      /\b([1-9])\s*[/-]\s*(\d{1,2}(?:-\d+\/\d+)?)\s+([1-9])\s*[/-]\s*(\d{1,2}(?:-\d+\/\d+)?(?:\s+\d+\/\d+)?)(?![0-9/])/
     );
+  }
+
+  if (!match) {
+    // Width in feet-inches and height in inches, e.g. 3-0 X 80" (section 3: 80" = 6/8, 96" = 8/0).
+    const inchHeight = value.match(/\b([1-9])\s*[/-]\s*(\d{1,2})\s*X\s*(\d{2,3}(?:\s*-\s*\d+\/\d+)?)(?![0-9/])/);
+    const heightInches = inchHeight ? parseInchesPart(inchHeight[3].replace(/\s+/g, '')) : null;
+
+    if (inchHeight && heightInches >= 60 && heightInches <= 120) {
+      match = [inchHeight[0], inchHeight[1], inchHeight[2], '0', String(heightInches)];
+    }
   }
 
   if (!match) {
@@ -520,6 +845,26 @@ function extractPrimarySize(description) {
   const heightInchesPart = parseInchesPart(match[4]);
   const widthInches = widthFeet * 12 + widthInchesPart;
   const heightInches = heightFeet * 12 + heightInchesPart;
+
+  return {
+    width: formatDimensionFromInches(widthInches),
+    widthCanonical: formatCanonicalDimension(widthInches),
+    widthInches,
+    height: normalizeNominalHeight(heightInches),
+    heightCanonical: normalizeNominalHeight(heightInches)?.replace(/^(\d+)-(\d+)/, '$1/$2') ?? null,
+    heightInches,
+  };
+}
+
+// Compact door sizes such as 2868, 3068 or 268013/8 (requirements part 2, section 3).
+function extractCompactDoorSize(description) {
+  const value = cleanText(description);
+  const match = value.match(/(?:^|[^A-Z0-9])([1-3])([0-9])([6-8])([0-9])(?=1[0-9]\/[0-9]|[^0-9]|$)/);
+
+  if (!match) return null;
+
+  const widthInches = Number(match[1]) * 12 + Number(match[2]);
+  const heightInches = Number(match[3]) * 12 + Number(match[4]);
 
   return {
     width: formatDimensionFromInches(widthInches),
@@ -587,6 +932,10 @@ function extractJambDepth(description) {
 
   if (/\b4\s*-\s*9\/16\b/.test(value)) return '4-9/16';
   if (/\b5\s*-\s*1\/4\b/.test(value)) return '5-1/4';
+  if (/\b5\s+(?:FB\s+)?(?:MDF\s+)?(?:PRIMED\s+|PREFIT\s+)?JAMB\b/.test(value)) return '5';
+
+  const generic = value.match(/\b([4-7])\s*-\s*(\d+\/\d+)\s+(?:FB\s+)?(?:MDF\s+)?(?:PRIMED\s+)?(?:PREFIT\s+)?(?:JAMB|JMB)\b/);
+  if (generic) return `${generic[1]}-${generic[2]}`;
 
   return null;
 }
@@ -596,6 +945,9 @@ function extractThickness(description) {
 
   if (/\b1(?:\s*-\s*|\s+)3\/8\b/.test(value)) return '1-3/8';
   if (/\b1(?:\s*-\s*|\s+)3\/4\b/.test(value)) return '1-3/4';
+  // Compact vendor codes such as 268013/8 (size 2680, thickness 1-3/8).
+  if (/(?:^|[^A-Z0-9])[1-3][0-9][6-8][0-9]13\/8\b/.test(value)) return '1-3/8';
+  if (/(?:^|[^A-Z0-9])[1-3][0-9][6-8][0-9]13\/4\b/.test(value)) return '1-3/4';
 
   return null;
 }
@@ -719,7 +1071,7 @@ function extractCasingProfile(description) {
 
   if (/\b711\b/.test(value)) return '711';
 
-  const profileMatch = value.match(/\b(10[78]|120)(?:MUL|CSG)?\b/);
+  const profileMatch = value.match(/\b(10[78]|120)(?:MUL|CSG)?\b/) || value.match(/(10[78]|120)(?:MUL|CSG)\b/);
   if (profileMatch) return profileMatch[1];
 
   return null;
@@ -730,6 +1082,7 @@ function extractCasingSize(description) {
 
   if (/\b1\s*-\s*5\/8\b/.test(value)) return '1-5/8';
   if (/\b2\s*-\s*1\/4\b/.test(value)) return '2-1/4';
+  if (/\b2\s*-\s*1\/2\b/.test(value)) return '2-1/2';
 
   return null;
 }
@@ -765,19 +1118,64 @@ function isThermaTruEntryDescription(description) {
   return (
     /\bTHERMA[\s-]*TRU\b/.test(value) ||
     /\bSMOOTH[\s-]*STAR\b/.test(value) ||
-    /\bS8000[\s-]*LE\b/.test(value)
+    /\bS8000[\s-]*LE\b/.test(value) ||
+    /\b(?:S84800|TS100|S2000)\b|\bTRAD\s+ST\b/.test(value)
   );
 }
 
-function extractDoorModel(description) {
+// Manufacturer models and Valtrim model names that identify a door on either document.
+const EXPLICIT_DOOR_MODELS = [
+  [/\bS8000\s*-?\s*LE\b/, 'S8000LE'],
+  [/\bS2000\s*-?\s*LE\b/, 'S2000LE'],
+  [/\bS84800\b/, 'S84800'],
+  [/\bTS\s*100\b/, 'TS100'],
+  [/\bS100\b/, 'S100'],
+  [/\bCCR\b/, 'CCR'],
+  [/\b2[\s-]*SIDED\s+MIRROR\b/, '2_SIDED_MIRROR'],
+  [/\bCARRARA\b/, 'CARRARA'],
+  [/\bCAIMAN\b/, 'CAIMAN'],
+];
+
+function doorModelAliasRules() {
+  return [...NORMALIZATION_RULES.values()].filter((rule) => rule.kind === 'DOOR_MODEL_ALIAS');
+}
+
+// Returns { model, inferred, rule, pendingAlias }. Vendor aliases only apply to the vendor
+// document; QuickBooks already uses Valtrim model names.
+function extractDoorModelInfo(description, side, vendorKey) {
   const value = cleanText(description);
   const s1Model = value.match(/\bS1([LR])CL\s*-?\s*FFLE\b/);
 
-  if (s1Model) return `S1${s1Model[1]}CL-FFLE`;
-  if (/\bS8000\s*-?\s*LE\b/.test(value)) return 'S8000LE';
-  if (isLouverDescription(value) && /(?:#\s*|\b)730\b/.test(value)) return '730';
+  if (s1Model) return { model: `S1${s1Model[1]}CL-FFLE` };
 
-  return null;
+  for (const [pattern, model] of EXPLICIT_DOOR_MODELS) {
+    if (pattern.test(value)) return { model };
+  }
+
+  if (isLouverDescription(value) && /(?:#\s*|\b)730\b/.test(value)) return { model: '730' };
+
+  if (side === 'pdf') {
+    for (const rule of doorModelAliasRules()) {
+      if (!ruleAppliesToVendor(rule, vendorKey)) continue;
+      if (!rule.original.some((phrase) => phrasePattern(phrase)?.test(value))) continue;
+
+      if (rule.approval_status === 'APPROVED') {
+        return { model: rule.normalized, inferred: Boolean(rule.inferred), rule: rule.rule_id };
+      }
+
+      // A pending alias never matches; the vendor model is kept as stated.
+      return {
+        model: rule.raw_model || null,
+        pendingAlias: { rule_id: rule.rule_id, normalized: rule.normalized, original: rule.raw_model || rule.original[0] },
+      };
+    }
+  }
+
+  return { model: null };
+}
+
+function extractDoorModel(description, side = 'qb', vendorKey = VENDOR.key) {
+  return extractDoorModelInfo(description, side, vendorKey).model;
 }
 
 function hasMetalHanding(description) {
@@ -828,6 +1226,9 @@ function detectCategory(description) {
   if (/\b39074G\b|\b12-079-000\b/.test(value)) return 'BYPASS_HARDWARE';
   if (/\b63050-0[2-9]\b/.test(value) && !hasHardware) return 'BYPASS_TRACK';
   if (hasBypass && hasTrack && !hasHardware) return 'BYPASS_TRACK';
+  // QuickBooks: "4/0 TRACK ONLY" and "BAG OF WHEELS & BLOCK" are the bypass components (section 17).
+  if (/\bTRACK\s+ONLY\b/.test(value) && !hasHardware) return 'BYPASS_TRACK';
+  if (!hasTrack && /\bBAG\s+OF\s+WHEELS\b|\bWHEELS?\s*(?:&|AND)\s*BLOCK\b/.test(value)) return 'BYPASS_HARDWARE';
   if (hasTrack && hasHardware) return 'BYPASS_BUNDLE';
   if (hasBypass && hasHardware) return 'BYPASS_HARDWARE';
   if (/\bCASED\s+OPENING\b|\bC\/O\b|\bC\s*O\s+JAMB\b/.test(value)) return 'CASED_OPENING';
@@ -844,7 +1245,7 @@ function detectCategory(description) {
       /\b(?:SC|FIBERGLASS|FIBER\s*GLASS|PLASTPRO|LOW\s*-?\s*E|1\s*-?\s*LITE|1LT)\b/.test(value)
     )
   ) return 'ENTRY_UNIT';
-  if (/\bINTERIOR(?:\s+WOOD)?\s+DOOR\b|\bDOOR\s+ENTRY\b|\bCARRARA\b|\bHC\b|\b2PNL\b|\b2[\s-]PANEL\b|\bINTPREFIT\b|\b1[\s-]*LITE\b|\b1LT\b/.test(value)) return 'INTERIOR_DOOR';
+  if (/\bINTERIOR(?:\s+WOOD)?\s+DOOR\b|\bDOOR\s+ENTRY\b|\bCARRARA\b|\bMIRROR\b|\bHC\b|\b2PNL\b|\b2[\s-]PANEL\b|\bINTPREFIT\b|\b1[\s-]*LITE\b|\b1LT\b|\b(?:HC|SC)\s+(?:HARDBOARD|HDBD)\b|\bHARDBOARD\s+(?:SLAB|FLUSH)\b/.test(value)) return 'INTERIOR_DOOR';
 
   return 'OTHER';
 }
@@ -921,10 +1322,17 @@ function normalizeProduct(line, side) {
   const codeText = side === 'pdf'
     ? line.item_id ?? line.pdf_item_id
     : line.qb_sku ?? line.sku;
+  const vendorKey = VENDOR.key;
+  const appliedRules = [];
   const detectedCategory = detectCategory(description);
   const hardware = detectedCategory === 'OTHER' ? parseHardware(description, codeText) : null;
   const category = hardware ? 'HARDWARE' : detectedCategory;
-  const size = extractPrimarySize(description);
+  let size = extractPrimarySize(description);
+
+  if (!size.width && DOOR_CATEGORIES.has(category)) {
+    size = extractCompactDoorSize(description) || size;
+  }
+
   const carpetCutInches = extractCarpetCutInches(description);
 
   if (carpetCutInches) {
@@ -940,12 +1348,48 @@ function normalizeProduct(line, side) {
       : null
   );
   const isLouver = isLouverDescription(description);
-  const doorModel = extractDoorModel(description);
-  const hand = (
+  const isDoorCategory = DOOR_CATEGORIES.has(category);
+  const modelInfo = isDoorCategory || isLouver
+    ? extractDoorModelInfo(description, side, vendorKey)
+    : { model: null };
+  const doorModel = modelInfo.model;
+
+  if (modelInfo.rule) appliedRules.push(modelInfo.rule);
+
+  let hand = (
     side === 'pdf'
       ? normalizePdfHand(description, category)
       : extractHand(description)
   ) || hardware?.hand || null;
+
+  if (side === 'pdf' && hasMetalHanding(description) && hand) appliedRules.push('METAL-HANDING-001');
+
+  // OREPac reversible doors: handing is not validated and LH/RH quantities combine (section 10).
+  let handingNote = null;
+  let bypassHand = null;
+
+  if (
+    isDoorCategory &&
+    ruleEnabled('OREPAC-REVERSIBLE-001', vendorKey) &&
+    !orepacRequiresHanding(description)
+  ) {
+    if (hand) handingNote = `hand ${hand} not validated (OREPac reversible door)`;
+    hand = null;
+    appliedRules.push('OREPAC-REVERSIBLE-001');
+  }
+
+  // TM Cobb / Haley bypass doors: vendor LH and RH lines combine into one QuickBooks quantity (section 6).
+  const bypassSplit = (
+    category === 'INTERIOR_DOOR' &&
+    isBypassDoorText(description) &&
+    ruleEnabled('TMCOBB-HALEY-BYPASS-HANDING-001', vendorKey)
+  );
+
+  if (bypassSplit) {
+    bypassHand = hand;
+    hand = null;
+    appliedRules.push('TMCOBB-HALEY-BYPASS-HANDING-001');
+  }
   const trackSize = extractTrackSize(description);
   const trackInstall = extractTrackInstallLength(description);
   const trackInstallLength = trackInstall ? `${trackInstall.feet}-${trackInstall.inches}` : null;
@@ -957,7 +1401,8 @@ function normalizeProduct(line, side) {
   );
   const core = extractCore(description);
   const material = extractMaterial(description);
-  const style = extractStyle(description);
+  // A book door's "SQ EDGE, DBL BOTTOM" is door preparation, not a square-top panel style.
+  const style = extractStyle(stripBookPhrases(description));
   const casing = extractCasing(description);
   const casingProfile = extractCasingProfile(description);
   const casingSize = extractCasingSize(description);
@@ -1077,6 +1522,32 @@ function normalizeProduct(line, side) {
   const comparisonWidth = isOpening && Number.isFinite(size.widthInches) ? size.widthInches : null;
   const comparisonHeight = isOpening ? actualHeight : null;
   const handConverted = Boolean(hand && rawHand && hand !== rawHand);
+  const isJamb = category === 'PREFIT_JAMB' || category === 'CASED_OPENING';
+  const slatDirection = isDoor && isLouver ? extractSlatDirection(description) : null;
+  const swingInfo = isDoor ? extractSwing(description, side, { isLouver, slatDirection, vendorKey }) : null;
+  const edgePrepInfo = isDoor ? extractEdgePrep(description, side, vendorKey) : null;
+  let borePrep = isDoor ? extractBorePrep(description) : null;
+
+  let boreDisplay = null;
+
+  // Woodgrain bypass doors: the vendor's BIPASS PREP / BORE THRU is the bypass bore preparation
+  // that Valtrim writes as S/B (section 13). Other bore-through operations are not a single bore.
+  if (
+    side === 'pdf' &&
+    category === 'INTERIOR_DOOR' &&
+    ruleEnabled('WOODGRAIN-BYPASS-BORE-THRU-001', vendorKey) &&
+    isBypassDoorText(description) &&
+    isBoreThruText(description) &&
+    !borePrep
+  ) {
+    borePrep = 'SINGLE_BORE';
+    boreDisplay = 'SINGLE_BORE (vendor BIPASS PREP / BORE THRU)';
+    appliedRules.push('WOODGRAIN-BYPASS-BORE-THRU-001');
+  }
+
+  if (swingInfo?.rule) appliedRules.push(swingInfo.rule);
+  if (edgePrepInfo?.rule) appliedRules.push(edgePrepInfo.rule);
+
   const comparison = {
     category,
     hand,
@@ -1088,10 +1559,17 @@ function normalizeProduct(line, side) {
     thickness: isDoor ? thickness : null,
     core: isDoor && (core === 'HC' || core === 'SC') ? core : null,
     material: isDoor ? extractComparisonMaterial(description) : null,
-    bore_prep: isDoor ? extractBorePrep(description) : null,
-    slat_direction: isDoor && isLouver ? extractSlatDirection(description) : null,
+    bore_prep: borePrep,
+    slat_direction: slatDirection,
+    swing: swingInfo?.value ?? null,
+    edge_prep: edgePrepInfo?.value ?? null,
     panel_count: isDoor ? extractPanelCount(description) : null,
     door_model: doorModel,
+    door_model_inferred: modelInfo.inferred || undefined,
+    pending_model_alias: modelInfo.pendingAlias || undefined,
+    jamb_depth: isJamb && jambDepth ? parseInchesPart(jambDepth) : null,
+    casing_profile: isJamb ? casingProfile : null,
+    casing_size: isJamb ? casingSize : null,
     hardware_series: hardware?.series ?? null,
     hardware_function: hardware?.fn ?? null,
     hardware_design: hardware?.design ?? null,
@@ -1100,6 +1578,12 @@ function normalizeProduct(line, side) {
     smart_tech: hardware?.smart ?? null,
     display: {
       hand: handConverted ? `${hand} (vendor metal hand ${rawHand} converted to wood hand ${hand})` : hand,
+      bore_prep: boreDisplay || borePrep,
+      jamb_depth: isJamb && jambDepth ? `${jambDepth}"` : null,
+      handing_note: handingNote || (bypassSplit && bypassHand ? `bypass door ${bypassHand} (combined with the opposite hand)` : null),
+      swing: swingInfo?.value === 'CONTRADICTORY'
+        ? 'contradictory swing / slat orientation'
+        : swingInfo?.value ?? null,
       width: comparisonWidth ? formatFeetInches(comparisonWidth) : null,
       actual_height: comparisonHeight ? formatFeetInches(comparisonHeight) : null,
     },
@@ -1119,6 +1603,9 @@ function normalizeProduct(line, side) {
     normalizedDescription: productLabel,
     rawHand: extractHand(description),
     comparisonHand: hand,
+    bypassSplit,
+    bypassHand,
+    appliedRules: [...new Set(appliedRules)],
     size,
     trackSize,
     jambDepth,
@@ -1732,8 +2219,13 @@ const COMPARISON_FIELDS = [
   { field: 'material', discrepancy_class: 'MATERIAL MISMATCH' },
   { field: 'bore_prep', discrepancy_class: 'BORE PREPARATION MISMATCH' },
   { field: 'slat_direction', discrepancy_class: 'LOUVER ORIENTATION MISMATCH' },
+  { field: 'swing', discrepancy_class: 'SWING DIRECTION MISMATCH' },
+  { field: 'edge_prep', discrepancy_class: 'BORE PREPARATION MISMATCH' },
   { field: 'panel_count', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
   { field: 'door_model', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'jamb_depth', numeric: true, discrepancy_class: 'DIMENSION MISMATCH' },
+  { field: 'casing_profile', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'casing_size', discrepancy_class: 'DIMENSION MISMATCH' },
   { field: 'hardware_series', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
   { field: 'hardware_function', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
   { field: 'hardware_design', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
@@ -1747,6 +2239,7 @@ function comparisonDisplayValue(attributes, field) {
 }
 
 function numericTolerance(field, pdfAttributes, qbAttributes) {
+  if (field === 'jamb_depth') return JAMB_DEPTH_TOL_INCHES;
   if (field !== 'actual_height') return ACTUAL_DIMENSION_TOL_INCHES;
 
   const carpetCut = pdfAttributes?.height_source === 'CARPET_CUT' || qbAttributes?.height_source === 'CARPET_CUT';
@@ -1770,16 +2263,28 @@ function compareComparisonAttributes(pdfAttributes, qbAttributes) {
       : String(pdfValue) !== String(qbValue);
 
     if (differs) {
-      conflicts.push({
+      const conflict = {
         field: spec.field,
         pdf_value: comparisonDisplayValue(pdfAttributes, spec.field),
         qb_value: comparisonDisplayValue(qbAttributes, spec.field),
         discrepancy_class: spec.discrepancy_class,
-      });
+      };
+      const pending = spec.field === 'door_model' ? pdfAttributes.pending_model_alias : null;
+
+      // The vendor model maps to the QuickBooks model only through an alias that is not approved yet.
+      if (pending && String(pending.normalized) === String(qbValue)) {
+        conflict.pending_alias_rule = pending.rule_id;
+      }
+
+      conflicts.push(conflict);
     }
   }
 
   return conflicts;
+}
+
+function onlyPendingAliasConflicts(conflicts) {
+  return conflicts.length > 0 && conflicts.every((conflict) => conflict.pending_alias_rule);
 }
 
 function identityConflicts(pdfLine, qbLine) {
@@ -1795,7 +2300,9 @@ function conflictClasses(conflicts) {
 
 function describeConflicts(conflicts) {
   return conflicts.map((conflict) => (
-    `${conflict.discrepancy_class || 'DESCRIPTION MISMATCH'}: ${conflict.field} differs (Vendor=${conflict.pdf_value}, QuickBooks=${conflict.qb_value}).`
+    conflict.pending_alias_rule
+      ? `REQUIRES CONFIRMATION: vendor model ${conflict.pdf_value} = QuickBooks model ${conflict.qb_value} only through alias ${conflict.pending_alias_rule}, which is pending verification.`
+      : `${conflict.discrepancy_class || 'DESCRIPTION MISMATCH'}: ${conflict.field} differs (Vendor=${conflict.pdf_value}, QuickBooks=${conflict.qb_value}).`
   )).join(' ');
 }
 
@@ -1859,9 +2366,33 @@ function buildMatchedRow(group, pdfAgg, qbAgg) {
   };
 }
 
+function financialClasses(pdfAgg, qbAgg) {
+  const classes = [];
+  const qtyOk = qtyMatch(pdfAgg.qty, qbAgg.qty);
+
+  if (!qtyOk) classes.push('QUANTITY MISMATCH');
+  if (pdfAgg.priceMissing) {
+    classes.push('REQUIRES CONFIRMATION');
+  } else if (hasValue(pdfAgg.unitPrice) && hasValue(qbAgg.unitPrice) && !moneyMatch(pdfAgg.unitPrice, qbAgg.unitPrice)) {
+    classes.push('UNIT PRICE MISMATCH');
+  } else if (qtyOk && !moneyMatch(pdfAgg.amount, qbAgg.amount)) {
+    classes.push('EXTENDED PRICE MISMATCH');
+  }
+
+  return classes;
+}
+
 function buildDescriptionMismatchRow(group, pdfAgg, qbAgg, conflicts) {
+  const pendingOnly = onlyPendingAliasConflicts(conflicts);
+  const realConflicts = conflicts.filter((conflict) => !conflict.pending_alias_rule);
+  const classes = [
+    ...conflictClasses(realConflicts),
+    ...(realConflicts.length < conflicts.length ? ['REQUIRES CONFIRMATION'] : []),
+    ...financialClasses(pdfAgg, qbAgg),
+  ];
+
   return {
-    type: 'DESCRIPTION_MISMATCH',
+    type: pendingOnly ? 'REQUIRES_CONFIRMATION' : 'DESCRIPTION_MISMATCH',
     source: 'BOTH',
     product_key: group.product_key,
     product_label: group.product_label,
@@ -1880,7 +2411,7 @@ function buildDescriptionMismatchRow(group, pdfAgg, qbAgg, conflicts) {
     qb_rate: qbAgg.unitPrice,
     qb_amount: qbAgg.amount,
     description_differences: conflicts,
-    discrepancy_classes: conflictClasses(conflicts),
+    discrepancy_classes: [...new Set(classes)],
     price_missing: pdfAgg.priceMissing || undefined,
     variance: pdfAgg.priceMissing ? null : roundMoney(pdfAgg.amount - qbAgg.amount),
     message: describeConflicts(conflicts),
@@ -2001,15 +2532,27 @@ function buildDiscrepancyRow(group, pdfAgg, qbAgg) {
 
 // Attributes that are critical for validation; when only one source states them the
 // match is kept but the attribute is reported as unverified (missing is not conflicting).
-const UNVERIFIED_FIELDS = ['hand', 'actual_height', 'material', 'bore_prep', 'slat_direction', 'core', 'hardware_finish'];
-const COMPATIBLE_PAIR_CATEGORIES = new Set(['INTERIOR_DOOR', 'ENTRY_UNIT']);
+const UNVERIFIED_FIELDS = [
+  'hand', 'actual_height', 'material', 'bore_prep', 'slat_direction', 'swing', 'edge_prep', 'core',
+  'door_model', 'jamb_depth', 'casing_profile', 'hardware_finish',
+];
+
+function statesUnverifiedField(line, field) {
+  const comparison = line.normalized?.comparison;
+
+  // A model inferred from a generic vendor description (e.g. Woodgrain 2PNL SQ = Carrara) is not reported.
+  if (field === 'door_model' && comparison?.door_model_inferred) return false;
+
+  return hasValue(comparison?.[field]);
+}
+const COMPATIBLE_PAIR_CATEGORIES = new Set(['INTERIOR_DOOR', 'ENTRY_UNIT', 'PREFIT_JAMB', 'CASED_OPENING']);
 
 function unverifiedAttributes(pdfSourceLines, qbSourceLines) {
   const result = [];
 
   for (const field of UNVERIFIED_FIELDS) {
-    const pdfLine = pdfSourceLines.find((line) => hasValue(line.normalized?.comparison?.[field]));
-    const qbLine = qbSourceLines.find((line) => hasValue(line.normalized?.comparison?.[field]));
+    const pdfLine = pdfSourceLines.find((line) => statesUnverifiedField(line, field));
+    const qbLine = qbSourceLines.find((line) => statesUnverifiedField(line, field));
 
     if (pdfLine && !qbLine) {
       result.push({
@@ -2023,12 +2566,16 @@ function unverifiedAttributes(pdfSourceLines, qbSourceLines) {
         stated_by: 'QUICKBOOKS',
         value: comparisonDisplayValue(qbLine.normalized.comparison, field),
       });
-    } else if (field === 'actual_height' && pdfLine && qbLine) {
-      // Both state a height and it is within the door-size tolerance but not identical.
-      const pdfHeight = pdfLine.normalized.comparison.actual_height;
-      const qbHeight = qbLine.normalized.comparison.actual_height;
+    } else if ((field === 'actual_height' || field === 'jamb_depth') && pdfLine && qbLine) {
+      // Both state the dimension and it is within the tolerance but not identical.
+      const pdfValue = pdfLine.normalized.comparison[field];
+      const qbValue = qbLine.normalized.comparison[field];
+      const exactTolerance = field === 'jamb_depth' ? 1e-6 : ACTUAL_DIMENSION_TOL_INCHES;
+      const difference = Math.abs(Number(pdfValue) - Number(qbValue));
+      const allowed = numericTolerance(field, pdfLine.normalized.comparison, qbLine.normalized.comparison);
 
-      if (Math.abs(Number(pdfHeight) - Number(qbHeight)) > ACTUAL_DIMENSION_TOL_INCHES) {
+      // Only a difference inside the tolerance is unverified; a larger one is already a conflict.
+      if (difference > exactTolerance && difference <= allowed + 1e-9) {
         result.push({
           field,
           stated_by: 'BOTH',
@@ -2179,10 +2726,11 @@ function compatibleIdentity(pdfLine, qbLine) {
   if (!pdfProduct.size?.height || pdfProduct.size.height !== qbProduct.size?.height) return false;
   if (pdfProduct.thickness && qbProduct.thickness && pdfProduct.thickness !== qbProduct.thickness) return false;
   if (pdfProduct.fireRating && qbProduct.fireRating && pdfProduct.fireRating !== qbProduct.fireRating) return false;
-  if (pdfProduct.core && qbProduct.core && pdfProduct.core !== qbProduct.core) return false;
+  // Core is HC or SC; FIBERGLASS is a material and is compared as one.
+  if (pdfProduct.comparison.core && qbProduct.comparison.core && pdfProduct.comparison.core !== qbProduct.comparison.core) return false;
   if (!stylesCompatible(pdfProduct.style, qbProduct.style)) return false;
-  // A model stated on only one side (e.g. WDLL vs #730) needs an approved alias first.
-  if (Boolean(pdfProduct.doorModel) !== Boolean(qbProduct.doorModel)) return false;
+  // A model stated on only one side is missing information (reported as unverified). Two different
+  // models, such as WDLL vs #730 before its alias is approved, are a conflict below.
 
   return compareComparisonAttributes(pdfProduct.comparison, qbProduct.comparison).length === 0;
 }
@@ -2262,6 +2810,260 @@ function buildFinancialDescriptionConflicts(discrepancies) {
   return conflicts;
 }
 
+// TM Cobb / Haley bypass doors (requirements part 2, section 6): the vendor lists LH and RH doors
+// separately, QuickBooks combines them. Quantities are individual slabs, never pairs.
+function isBypassSplitGroup(group) {
+  const lines = [...group.pdf, ...group.qb];
+
+  return group.pdf.length > 0 && group.qb.length > 0 && lines.every((line) => line.normalized.bypassSplit);
+}
+
+function buildBypassHandingRow(group) {
+  const pdfAgg = aggregateGroup(group.pdf);
+  const qbAgg = aggregateGroup(group.qb);
+  const handQty = (hand) => group.pdf
+    .filter((line) => line.normalized.bypassHand === hand)
+    .reduce((sum, line) => sum + toNumber(line.qty), 0);
+  const lhQty = handQty('L');
+  const rhQty = handQty('R');
+  const unhandedQty = roundMoney(pdfAgg.qty - lhQty - rhQty);
+  const qbQty = roundMoney(qbAgg.qty);
+  const handingText = `Vendor LH ${roundMoney(lhQty)}, RH ${roundMoney(rhQty)}${unhandedQty > 0 ? `, no hand stated ${unhandedQty}` : ''}; QuickBooks combined quantity ${qbQty}.`;
+  const allocations = {
+    match_type: 'BYPASS_HANDING_SPLIT',
+    pdf_allocations: group.pdf.map(pdfAllocation),
+    qb_allocations: group.qb.map(qbAllocation),
+  };
+  let row;
+  let isMatch = false;
+
+  if (!qtyMatch(pdfAgg.qty, qbAgg.qty)) {
+    const base = buildDiscrepancyRow(group, pdfAgg, qbAgg);
+    row = { ...base, message: `${base.message} ${handingText}` };
+  } else if (unhandedQty > QTY_TOL || Math.abs(qbQty % 2) > QTY_TOL) {
+    const base = buildDiscrepancyRow(group, pdfAgg, qbAgg);
+    row = {
+      ...base,
+      type: 'REQUIRES_CONFIRMATION',
+      discrepancy_classes: [...new Set(['REQUIRES CONFIRMATION', ...financialClasses(pdfAgg, qbAgg)])],
+      message: `TM Cobb / Haley bypass doors must be split equally into LH and RH doors. ${unhandedQty > 0 ? 'The vendor does not state the hand of every door. ' : ''}${Math.abs(qbQty % 2) > QTY_TOL ? 'The QuickBooks quantity is odd. ' : ''}${handingText}`,
+    };
+  } else if (!qtyMatch(lhQty, rhQty)) {
+    const base = buildDiscrepancyRow(group, pdfAgg, qbAgg);
+    row = {
+      ...base,
+      type: 'BYPASS_HANDING_IMBALANCE',
+      discrepancy_classes: [...new Set(['BYPASS HANDING IMBALANCE', ...financialClasses(pdfAgg, qbAgg)])],
+      message: `Bypass handing imbalance: QuickBooks quantity ${qbQty} requires ${qbQty / 2} LH and ${qbQty / 2} RH doors. ${handingText}`,
+    };
+  } else if (pairIsMatch(pdfAgg, qbAgg)) {
+    isMatch = true;
+    row = {
+      ...buildMatchedRow(group, pdfAgg, qbAgg),
+      match_rule: 'TMCOBB_HALEY_BYPASS_HANDING_SPLIT',
+      message: `Bypass doors matched: equal LH and RH vendor quantities combine into the QuickBooks quantity. ${handingText}`,
+    };
+  } else {
+    const base = buildDiscrepancyRow(group, pdfAgg, qbAgg);
+    row = { ...base, message: `${base.message} ${handingText}` };
+  }
+
+  return { row: withUnverified({ ...row, ...allocations }, group.pdf, group.qb), isMatch };
+}
+
+function pseudoGroup(pdfEntries, qbEntries) {
+  const anchor = pdfEntries[0]?.group || qbEntries[0]?.group;
+
+  return {
+    product_key: anchor.product_key,
+    product_label: anchor.product_label,
+    item_description: anchor.item_description,
+    category: anchor.category,
+    pdf: pdfEntries.map((entry) => entry.line),
+    qb: qbEntries.map((entry) => entry.line),
+  };
+}
+
+// Leftover lines connected by compatible attributes (missing information is not a conflict).
+function buildCompatibleComponents(leftoverPdf, leftoverQb) {
+  const parent = new Map();
+  const find = (node) => {
+    while (parent.get(node) !== node) node = parent.get(node);
+    return node;
+  };
+  const union = (a, b) => parent.set(find(a), find(b));
+  const edges = new Set();
+
+  leftoverPdf.forEach((_, index) => parent.set(`p${index}`, `p${index}`));
+  leftoverQb.forEach((_, index) => parent.set(`q${index}`, `q${index}`));
+
+  leftoverPdf.forEach((pdfEntry, pdfIndex) => {
+    leftoverQb.forEach((qbEntry, qbIndex) => {
+      if (!compatibleIdentity(pdfEntry.line, qbEntry.line)) return;
+      if (!pairEligible(pdfEntry.line, qbEntry.line)) return;
+
+      edges.add(`${pdfIndex}|${qbIndex}`);
+      union(`p${pdfIndex}`, `q${qbIndex}`);
+    });
+  });
+
+  const components = new Map();
+  const ensure = (root) => {
+    if (!components.has(root)) components.set(root, { pdf: [], qb: [], pdfIndexes: [], qbIndexes: [] });
+    return components.get(root);
+  };
+
+  leftoverPdf.forEach((entry, index) => {
+    const component = ensure(find(`p${index}`));
+    component.pdf.push(entry);
+    component.pdfIndexes.push(index);
+  });
+  leftoverQb.forEach((entry, index) => {
+    const component = ensure(find(`q${index}`));
+    component.qb.push(entry);
+    component.qbIndexes.push(index);
+  });
+
+  return [...components.values()].map((component) => ({
+    ...component,
+    fullyConnected: component.pdfIndexes.every((pdfIndex) => (
+      component.qbIndexes.every((qbIndex) => edges.has(`${pdfIndex}|${qbIndex}`))
+    )),
+  }));
+}
+
+function componentCanAggregate(component, group) {
+  if (component.pdf.length === 0 || component.qb.length === 0) return false;
+  if (component.pdf.length === 1 && component.qb.length === 1) return false;
+  if (!component.fullyConnected || !isHomogeneousGroup(group)) return false;
+
+  const pdfAgg = aggregateGroup(group.pdf);
+  const qbAgg = aggregateGroup(group.qb);
+
+  // Identity comes from attributes; the combined quantity or the unit price anchors the comparison.
+  return qtyMatch(pdfAgg.qty, qbAgg.qty) || (hasValue(pdfAgg.unitPrice) && moneyMatch(pdfAgg.unitPrice, qbAgg.unitPrice));
+}
+
+// Last pass: a vendor line and a QuickBooks line in the same position (same door type, size and
+// quantity, and the only candidate for each other) are compared attribute by attribute so the
+// report names the conflicting attribute instead of two "missing product" rows.
+function positionConflicts(pdfLine, qbLine) {
+  const conflicts = identityConflicts(pdfLine, qbLine);
+  const pdfProduct = pdfLine.normalized;
+  const qbProduct = qbLine.normalized;
+
+  if (!stylesCompatible(pdfProduct.style, qbProduct.style) && !conflicts.some((conflict) => conflict.field === 'panel_count')) {
+    conflicts.push({ field: 'style', pdf_value: pdfProduct.style, qb_value: qbProduct.style, discrepancy_class: 'PRODUCT MODEL MISMATCH' });
+  }
+
+  if (pdfProduct.fireRating !== qbProduct.fireRating && (pdfProduct.fireRating || qbProduct.fireRating)) {
+    conflicts.push({ field: 'fire_rating', pdf_value: pdfProduct.fireRating || 'not stated', qb_value: qbProduct.fireRating || 'not stated', discrepancy_class: 'PRODUCT MODEL MISMATCH' });
+  }
+
+  return conflicts;
+}
+
+function positionPairEligible(pdfLine, qbLine) {
+  const pdfProduct = pdfLine.normalized;
+  const qbProduct = qbLine.normalized;
+
+  return (
+    pdfProduct.category === qbProduct.category &&
+    COMPATIBLE_PAIR_CATEGORIES.has(pdfProduct.category) &&
+    Boolean(pdfProduct.size?.width) &&
+    pdfProduct.size.width === qbProduct.size?.width &&
+    Boolean(pdfProduct.size?.height) &&
+    pdfProduct.size.height === qbProduct.size?.height &&
+    qtyMatch(pdfLine.qty, qbLine.qty)
+  );
+}
+
+function pairSamePositionLeftovers(remainingPdf, remainingQb) {
+  // First pair lines that differ only by a pending alias, then lines whose converted hand agrees,
+  // then any remaining unique candidates.
+  const tiers = [
+    (pdfLine, qbLine) => positionPairEligible(pdfLine, qbLine) && identityConflicts(pdfLine, qbLine).every((conflict) => conflict.pending_alias_rule),
+    (pdfLine, qbLine) => positionPairEligible(pdfLine, qbLine) && pairEligible(pdfLine, qbLine),
+    positionPairEligible,
+  ];
+  let pdfPool = remainingPdf;
+  let qbPool = remainingQb;
+  const pairs = [];
+
+  for (const eligible of tiers) {
+    const result = pairUniquePositions(pdfPool, qbPool, eligible);
+    pairs.push(...result.pairs);
+    pdfPool = result.remainingPdf;
+    qbPool = result.remainingQb;
+  }
+
+  return { pairs, remainingPdf: pdfPool, remainingQb: qbPool };
+}
+
+function pairUniquePositions(remainingPdf, remainingQb, eligible) {
+  const pdfCandidates = remainingPdf.map((pdfEntry) => remainingQb
+    .map((qbEntry, qbIndex) => (eligible(pdfEntry.line, qbEntry.line) ? qbIndex : -1))
+    .filter((qbIndex) => qbIndex >= 0));
+  const qbCandidateCounts = remainingQb.map((_, qbIndex) => (
+    pdfCandidates.filter((candidates) => candidates.includes(qbIndex)).length
+  ));
+  const pairs = [];
+  const usedPdf = new Set();
+  const usedQb = new Set();
+
+  pdfCandidates.forEach((candidates, pdfIndex) => {
+    if (candidates.length !== 1) return;
+
+    const qbIndex = candidates[0];
+
+    if (qbCandidateCounts[qbIndex] !== 1) return;
+
+    usedPdf.add(pdfIndex);
+    usedQb.add(qbIndex);
+    pairs.push({ pdf: remainingPdf[pdfIndex], qb: remainingQb[qbIndex] });
+  });
+
+  return {
+    pairs,
+    remainingPdf: remainingPdf.filter((_, index) => !usedPdf.has(index)),
+    remainingQb: remainingQb.filter((_, index) => !usedQb.has(index)),
+  };
+}
+
+function buildSamePositionRow(pdfEntry, qbEntry) {
+  const group = pdfEntry.group;
+  const pdfAgg = aggregateGroup([pdfEntry.line]);
+  const qbAgg = aggregateGroup([qbEntry.line]);
+  const conflicts = positionConflicts(pdfEntry.line, qbEntry.line);
+  let row;
+
+  if (conflicts.length) {
+    row = buildDescriptionMismatchRow(group, pdfAgg, qbAgg, conflicts);
+  } else {
+    const pdfComparison = pdfEntry.line.normalized.comparison;
+    const qbComparison = qbEntry.line.normalized.comparison;
+    const pending = pdfComparison.pending_model_alias;
+    const modelSide = pdfComparison.door_model ? 'the vendor' : 'QuickBooks';
+    const model = pdfComparison.door_model || qbComparison.door_model;
+    let reason = 'The descriptions differ in identity details the engine cannot compare.';
+
+    if (pending) {
+      reason = `Vendor description maps to model ${pending.normalized} only through alias ${pending.rule_id}, which is pending verification.`;
+    } else if (model) {
+      reason = `Door model ${model} is stated only by ${modelSide}; no approved alias links the two descriptions.`;
+    }
+
+    row = {
+      ...buildDiscrepancyRow(group, pdfAgg, qbAgg),
+      type: 'REQUIRES_CONFIRMATION',
+      discrepancy_classes: [...new Set(['REQUIRES CONFIRMATION', ...financialClasses(pdfAgg, qbAgg)])],
+      message: `Same position (size and quantity) and no conflicting attribute, but the product identity needs confirmation. ${reason}`,
+    };
+  }
+
+  return withUnverified({ ...row, match_rule: 'SAME_SIZE_QTY_POSITION' }, [pdfEntry.line], [qbEntry.line]);
+}
+
 const pdfLines = (Array.isArray(pdfData.line_items) ? pdfData.line_items : []).map(normalizePdfLine);
 const qbLines = (Array.isArray(qbData.qb_line_items) ? qbData.qb_line_items : []).map(normalizeQbLine);
 const bypassBundleRows = matchBypassBundles(pdfLines, qbLines);
@@ -2304,6 +3106,12 @@ for (const group of [...groups.values()].sort((a, b) => String(a.product_key).lo
     evaluatedPairs.every((pair) => pair.isMatch)
   );
 
+  if (!everyLineMatched && isBypassSplitGroup(group)) {
+    const bypass = buildBypassHandingRow(group);
+    recordRow(bypass.row, bypass.isMatch);
+    continue;
+  }
+
   // Identical products split differently on each side are compared as one combined quantity.
   if (!everyLineMatched && shouldAggregateGroup(group)) {
     const aggregated = buildAggregatedRow(group);
@@ -2316,19 +3124,77 @@ for (const group of [...groups.values()].sort((a, b) => String(a.product_key).lo
   for (const line of qbOnly) leftoverQb.push({ group, line });
 }
 
-const compatibleLeftovers = pairCompatibleLeftovers(leftoverPdf, leftoverQb);
+const remainingPdf = [];
+const remainingQb = [];
 
-for (const { pdf, qb } of compatibleLeftovers.pairs) {
-  const { row, isMatch } = evaluatePair(pdf.group, pdf.line, qb.line, { compatible: true });
-  recordRow(row, isMatch);
+for (const component of buildCompatibleComponents(leftoverPdf, leftoverQb)) {
+  if (component.pdf.length === 0 || component.qb.length === 0) {
+    remainingPdf.push(...component.pdf);
+    remainingQb.push(...component.qb);
+    continue;
+  }
+
+  const group = pseudoGroup(component.pdf, component.qb);
+  const oneToOne = pairCompatibleLeftovers(component.pdf, component.qb);
+  const evaluated = oneToOne.pairs.map(({ pdf, qb }) => evaluatePair(pdf.group, pdf.line, qb.line, { compatible: true }));
+  const oneToOneComplete = (
+    oneToOne.remainingPdf.length === 0 &&
+    oneToOne.remainingQb.length === 0 &&
+    evaluated.every((pair) => pair.isMatch)
+  );
+
+  if (!oneToOneComplete && isBypassSplitGroup(group)) {
+    const bypass = buildBypassHandingRow(group);
+    recordRow(bypass.row, bypass.isMatch);
+    continue;
+  }
+
+  // Identical products split differently and described in different detail: compare the combined quantity.
+  if (!oneToOneComplete && componentCanAggregate(component, group)) {
+    const aggregated = buildAggregatedRow(group);
+    recordRow({
+      ...aggregated.row,
+      match_type: 'COMPATIBLE_AGGREGATED',
+      match_rule: aggregated.isMatch ? 'COMPATIBLE_ATTRIBUTES_AGGREGATED' : aggregated.row.match_rule,
+    }, aggregated.isMatch);
+    continue;
+  }
+
+  for (const { row, isMatch } of evaluated) recordRow(row, isMatch);
+  remainingPdf.push(...oneToOne.remainingPdf);
+  remainingQb.push(...oneToOne.remainingQb);
 }
 
-for (const { group, line } of compatibleLeftovers.remainingPdf) {
+const samePosition = pairSamePositionLeftovers(remainingPdf, remainingQb);
+
+for (const { pdf, qb } of samePosition.pairs) {
+  recordRow(buildSamePositionRow(pdf, qb), false);
+}
+
+for (const { group, line } of samePosition.remainingPdf) {
   recordRow(buildDiscrepancyRow(group, aggregateGroup([line]), aggregateGroup([])), false);
 }
 
-for (const { group, line } of compatibleLeftovers.remainingQb) {
+for (const { group, line } of samePosition.remainingQb) {
   recordRow(buildDiscrepancyRow(group, aggregateGroup([]), aggregateGroup([line])), false);
+}
+
+// Audit trail (requirements part 1, door requirement 13): rules applied to the lines of each row.
+const pdfLinesByRef = new Map(pdfLines.map((line) => [String(line.line ?? '').trim(), line]));
+const qbLinesByRef = new Map(qbLines.map((line) => [String(line.line ?? '').trim(), line]));
+
+function refsOf(value) {
+  return String(value ?? '').split(',').map((ref) => ref.trim()).filter(Boolean);
+}
+
+for (const row of comparison_rows) {
+  const rules = new Set();
+
+  for (const ref of refsOf(row.pdf_line)) for (const rule of pdfLinesByRef.get(ref)?.normalized.appliedRules || []) rules.add(rule);
+  for (const ref of refsOf(row.qb_line)) for (const rule of qbLinesByRef.get(ref)?.normalized.appliedRules || []) rules.add(rule);
+  for (const conflict of row.description_differences || []) if (conflict.pending_alias_rule) rules.add(conflict.pending_alias_rule);
+
+  if (rules.size) row.applied_rules = [...rules].sort();
 }
 
 const lineAttributes = {
@@ -2364,7 +3230,7 @@ const totalsMatch = moneyMatch(totalPdf, totalQb);
 const verified = discrepancias.length === 0 && totalsMatch;
 const status = verified ? 'MATCH_TOTAL' : 'REVIEW';
 
-const vendor = resolveVendor();
+const vendor = VENDOR;
 
 const summary = {
   pdf_lines_count: pdfLines.length,
@@ -2391,6 +3257,21 @@ return [{
     supplier: pdfData.supplier || qbData.qb_vendor_name || null,
     vendor_key: vendor.key,
     vendor_canonical_name: vendor.name,
+    normalization_rule_source: RULE_SOURCE,
+    normalization_rules_load_error: input.normalization_rules_load_error || null,
+    normalization_rules_applied: [...new Set(comparison_rows.flatMap((row) => row.applied_rules || []))]
+      .sort()
+      .map((ruleId) => NORMALIZATION_RULES.get(ruleId))
+      .filter(Boolean)
+      .map((rule) => ({
+        rule_id: rule.rule_id,
+        kind: rule.kind,
+        normalized: rule.normalized,
+        approval_status: rule.approval_status,
+        approved_by: rule.approved_by ?? null,
+        approval_date: rule.approval_date ?? null,
+        version: rule.version,
+      })),
     job: qbData.qb_job_name || null,
     phaseLots: qbData.qb_phase_lots || null,
     required_date: qbData.qb_required_date || null,
@@ -2420,6 +3301,13 @@ return [{
       'When both sources state them, door width, actual height, thickness, core, material (MDF, PINE, FIBERGLASS, STEEL), bore prep (NO_BORE, SINGLE_BORE, DOUBLE_BORE), louver slat direction, and hand must match; a conflict is a DESCRIPTION_MISMATCH that names the attribute. Information missing on one side is not a conflict.',
       'A blank vendor price is unknown, never $0. The line becomes REQUIRES_CONFIRMATION instead of a match or a price mismatch.',
       'Matched PDF doors containing LOUVER/LOUVERED/LVR or a 1-3/4-inch thickness require a QuickBooks swing marker (SWING IN, SI, S/I, SWING OUT, SO, or S/O); a missing marker remains a match but creates an actionable warning during final cleanup.',
+      'Vendor and manufacturer rules (requirements part 2, sections 5-13 and 20) are data with an ID, approval status and version (normalization_rules_applied). Only APPROVED rules change a comparison; input.normalization_rules from the database can approve, reject or add rules. Each row lists applied_rules.',
+      'TM Cobb / Haley: TYCO7000 MIRROR = 2-SIDED MIRROR. Bypass doors listed LH and RH by the vendor combine into one QuickBooks quantity; LH must equal RH (BYPASS_HANDING_IMBALANCE otherwise); odd quantities or missing vendor hand require confirmation.',
+      'Swing in Valtrim notation (S/I, S/O): louver doors take it from the slats (DOWN = S/O, UP = S/I); EL & EL non-louver doors convert OUTSWING = S/I and INSWING = S/O. A different or contradictory swing is a SWING DIRECTION MISMATCH.',
+      'OREPac reversible doors (TS100, S100, S84800 and other non-CCR, non-1-Lite doors) ignore handing and combine LH and RH QuickBooks quantities; CCR and 1-Lite / LE doors keep handing validation.',
+      'Book doors: vendor SQUARE EDGE, DBL BOTTOM = QuickBooks BOOK (preparation only; HC vs SC is still reported). Woodgrain 2PNL SQ = Carrara and Woodgrain BIPASS PREP / BORE THRU = Valtrim bypass S/B.',
+      'Pending aliases (WDLL = #730, 2 PANEL CURVE TOP SMOOTH HC = Caiman) never match; a pair that differs only by a pending alias is REQUIRES_CONFIRMATION.',
+      'Lines left unpaired that share door type, size and quantity, and are each other\'s only candidate, are compared attribute by attribute so the conflicting attribute is named instead of two MISSING PRODUCT rows.',
       'Same product plus same unit price but different quantity becomes QTY_MISMATCH.',
       'Same product plus same quantity but different unit price becomes PRICE_MISMATCH.',
       'Financial totals alone never create a product match.',
@@ -2440,6 +3328,11 @@ return [{
       hardwareSpelling: ['SOLTICE = SOLSTICE', 'SOL = SOLSTICE', 'LAT = LATITUDE', 'CEN = CENTURY'],
       bypassTrack: ['63050-04/05/06 = 4/5/6 ft aluminum bypass track', '39074G = 12-079-000 = two-door bypass hardware', 'stock feet = ceiling(installation inches / 12)'],
       louver: ['LOUVER = LOUVERED = LVR when the surrounding door identity also matches'],
+      vendorModels: ['TYCO7000 MIRROR = TYCO 7000 MIRROR = 2_SIDED_MIRROR (TM Cobb, Haley)', 'WOODGRAIN 2PNL SQ = CARRARA', 'WDLL = #730 (pending verification)', '2 PANEL CURVE TOP SMOOTH HC = CAIMAN (pending verification)', 'TS100, S100, S84800, S2000 LE, S8000 LE, CCR are kept as model numbers'],
+      compactSizes: ['2068 = 2/0 x 6/8', '2868 = 2/8 x 6/8', '3068 = 3/0 x 6/8', '3080 = 3/0 x 8/0', '268013/8 = 2/6 x 8/0 x 1-3/8', '80" = 6/8', '96" = 8/0'],
+      book: ['SQUARE EDGE, DBL BOTTOM = SQ EDGE, DBL BOTTOM = SQ, FIBER, DOUBLE BOTTOM = BOOK'],
+      swing: ['SLATS/LOUVERS DOWN = S/O', 'SLATS/LOUVERS UP = S/I', 'EL & EL OUTSWING = S/I (non-louver)', 'EL & EL INSWING = S/O (non-louver)'],
+      jamb: ['MDF CSG = MDF CASING', 'F2480HCOL120CSG = casing profile 120', 'jamb depth difference up to 1/16 inch = unverified'],
       doorSwing: ['Required when the matched PDF door is LOUVER/LOUVERED/LVR or 1-3/4 inch thick', 'SWING IN = SI = S/I', 'SWING OUT = SO = S/O', 'Missing swing marker creates a warning without rejecting the match'],
     },
     dimension_tolerance_inches: ACTUAL_DIMENSION_TOL_INCHES,
@@ -2450,7 +3343,7 @@ return [{
     ai_review_items,
     line_attributes: lineAttributes,
     ai_review_payload: {
-      instruction: `Review only ambiguous description normalization using individual normalized and raw line descriptions. Do not override numeric mismatches. Do not aggregate repeated product keys or combine different products just because totals match. Explicit deterministic bundles, including American Building Supply homeowner keys, are resolved before AI review. Use pdf_attributes and qb_attributes: hand is already converted from vendor metal handing to wood handing, and a vendor carpet cut is the actual height. Never confirm a match when an attribute stated on both sides differs.`,
+      instruction: `Review only ambiguous description normalization using individual normalized and raw line descriptions. Do not override numeric mismatches. Do not aggregate repeated product keys or combine different products just because totals match. Explicit deterministic bundles, including American Building Supply homeowner keys, are resolved before AI review. Use pdf_attributes and qb_attributes: hand is already converted from vendor metal handing to wood handing, and a vendor carpet cut is the actual height. Never confirm a match when an attribute stated on both sides differs. Swing is already in Valtrim notation (louver slats control it; EL & EL OUTSWING = S/I). Pending aliases (WDLL = #730, Caiman) are never matches.`,
       items: ai_review_items,
     },
     summary,

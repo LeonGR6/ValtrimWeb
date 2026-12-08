@@ -215,42 +215,53 @@ test('Vendor names are canonicalized', () => {
   }
 });
 
-test('PO 34077: AI review items carry converted hand; attribute guard blocks AI matches with conflicting hand', () => {
+test('PO 34077: converted hand and slat swing agree; WDLL vs #730 waits for alias approval; guard blocks AI matches with conflicting hand', () => {
   const qb730 = (slats, swing, hand) => (
     `2-8 X 6' 7-1/4" X 1-3/8" MDF PRIMED #730 LVR/LVR , S/B @LAUNDRY ${swing} (SLATS ${slats}) | Hand: ${hand} | Qty: 1`
   );
-  const reconciled = reconcile({
-    pdf: [
-      pdfLine('1', elElLouver('2/8 X 6/8', 'RIGHT', 'DOWN', 'SINGLE BORE 2-1/8"'), 1, 139.75),
-      pdfLine('4', elElLouver('2/8 X 6/8', 'LEFT', 'UP', 'SINGLE BORE 2-1/8"'), 1, 139.75),
-    ],
+  const pdf = [
+    pdfLine('1', elElLouver('2/8 X 6/8', 'RIGHT', 'DOWN', 'SINGLE BORE 2-1/8"'), 1, 139.75),
+    pdfLine('4', elElLouver('2/8 X 6/8', 'LEFT', 'UP', 'SINGLE BORE 2-1/8"'), 1, 139.75),
+  ];
+
+  // Phase 2: the alias WDLL = #730 is pending verification (requirements part 2, section 13), so the
+  // engine pairs the lines itself and asks for confirmation instead of sending them to AI review.
+  const pending = reconcile({
+    pdf,
     qb: [qbLine('2', qb730('DOWN', 'S/O', 'L'), 1, 139.75), qbLine('5', qb730('UP', 'S/I', 'R'), 1, 139.75)],
   });
+  assert.equal(pending.ai_review_items.length, 0);
+  for (const [pdfRef, qbRef] of [['1', '2'], ['4', '5']]) {
+    const row = rowFor(pending, pdfRef);
+    assert.equal(row.type, 'REQUIRES_CONFIRMATION');
+    assert.equal(String(row.qb_line), qbRef);
+    assert.deepEqual(conflictFields(row), ['door_model']);
+    assert.ok(row.applied_rules.includes('ELEL-WDLL-730-001'));
+  }
+  assert.equal(pending.line_attributes.pdf['4'].hand, 'R');
+  assert.equal(pending.line_attributes.pdf['4'].hand_converted, true);
+  assert.equal(pending.line_attributes.pdf['4'].swing, 'S/I');
 
-  // WDLL vs #730 is not an approved alias yet, so the deterministic engine leaves the lines for AI review.
-  const reviewItem = reconciled.ai_review_items.find((item) => String(item.pdf_line) === '4');
-  assert.equal(reviewItem.pdf_attributes.hand, 'R');
-  assert.equal(reviewItem.pdf_attributes.hand_converted, true);
-  assert.equal(reviewItem.pdf_attributes.slat_direction, 'UP');
+  // QuickBooks hands swapped: lines pair by converted hand and the slat/swing conflict is named.
+  const swapped = reconcile({
+    pdf,
+    qb: [qbLine('2', qb730('DOWN', 'S/O', 'R'), 1, 139.75), qbLine('5', qb730('UP', 'S/I', 'L'), 1, 139.75)],
+  });
+  for (const [pdfRef, qbRef] of [['1', '5'], ['4', '2']]) {
+    const row = rowFor(swapped, pdfRef);
+    assert.equal(row.type, 'DESCRIPTION_MISMATCH');
+    assert.equal(String(row.qb_line), qbRef);
+    assert.deepEqual(conflictFields(row), ['door_model', 'slat_direction', 'swing']);
+    assert.ok(row.discrepancy_classes.includes('SWING DIRECTION MISMATCH'));
+  }
 
   const correction = (pdfRef, qbRef) => ({
     status: 'MATCH_CONFIRMED', pdf_line: pdfRef, qb_line: qbRef, safe_to_auto_apply: true, reason: 'Same louver door.',
   });
-
-  // Correct pairing: metal R -> wood L, metal L -> wood R.
-  const good = runCodeNode(applySource, { ...reconciled, ai_review: { corrections: [correction('1', '2'), correction('4', '5')] } });
-  assert.equal(good.discrepancias.length, 0);
-  assert.equal(good.matched_lines.length, 2);
-
-  // Wrong pairing (same letter, different slats) must not become a match.
-  const bad = runCodeNode(applySource, { ...reconciled, ai_review: { corrections: [correction('1', '5'), correction('4', '2')] } });
-  assert.equal(bad.matched_lines.length, 0);
-  assert.equal(bad.discrepancias.length, 2);
-
-  for (const row of bad.discrepancias) {
-    assert.equal(row.type, 'DESCRIPTION_MISMATCH');
-    assert.equal(row.match_rule, 'DETERMINISTIC_ATTRIBUTE_GUARD');
-    assert.deepEqual(conflictFields(row), ['hand', 'slat_direction']);
+  const applied = runCodeNode(applySource, { ...swapped, ai_review: { corrections: [correction('1', '2'), correction('4', '5')] } });
+  assert.equal(applied.matched_lines.length, 0);
+  for (const row of applied.discrepancias) {
+    assert.ok(conflictFields(row).includes('hand'));
   }
 });
 

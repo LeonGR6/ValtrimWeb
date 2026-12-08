@@ -9,6 +9,7 @@ const MONEY_TOL = 0.05;
 const QTY_TOL = 0.0001;
 const ACTUAL_DIMENSION_TOL_INCHES = 1 / 32;
 const DOOR_SIZE_HEIGHT_TOL_INCHES = 0.125;
+const JAMB_DEPTH_TOL_INCHES = 1 / 16;
 
 // Must stay in sync with COMPARISON_FIELDS in "Reconcile PDF vs QB V2".
 const COMPARISON_FIELDS = [
@@ -20,8 +21,13 @@ const COMPARISON_FIELDS = [
   { field: 'material', discrepancy_class: 'MATERIAL MISMATCH' },
   { field: 'bore_prep', discrepancy_class: 'BORE PREPARATION MISMATCH' },
   { field: 'slat_direction', discrepancy_class: 'LOUVER ORIENTATION MISMATCH' },
+  { field: 'swing', discrepancy_class: 'SWING DIRECTION MISMATCH' },
+  { field: 'edge_prep', discrepancy_class: 'BORE PREPARATION MISMATCH' },
   { field: 'panel_count', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
   { field: 'door_model', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'jamb_depth', numeric: true, discrepancy_class: 'DIMENSION MISMATCH' },
+  { field: 'casing_profile', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'casing_size', discrepancy_class: 'DIMENSION MISMATCH' },
   { field: 'hardware_series', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
   { field: 'hardware_function', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
   { field: 'hardware_design', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
@@ -674,9 +680,10 @@ function attributeConflicts(pdfAllocations, qbAllocations, correction) {
     if (!hasValue(pdfValue) || !hasValue(qbValue)) continue;
 
     const carpetCut = pdfAttributes.height_source === 'CARPET_CUT' || qbAttributes.height_source === 'CARPET_CUT';
-    const tolerance = spec.field === 'actual_height' && !carpetCut
-      ? DOOR_SIZE_HEIGHT_TOL_INCHES
-      : ACTUAL_DIMENSION_TOL_INCHES;
+    let tolerance = ACTUAL_DIMENSION_TOL_INCHES;
+
+    if (spec.field === 'actual_height' && !carpetCut) tolerance = DOOR_SIZE_HEIGHT_TOL_INCHES;
+    if (spec.field === 'jamb_depth') tolerance = JAMB_DEPTH_TOL_INCHES;
     const differs = spec.numeric
       ? Math.abs(Number(pdfValue) - Number(qbValue)) > tolerance
       : String(pdfValue) !== String(qbValue);
