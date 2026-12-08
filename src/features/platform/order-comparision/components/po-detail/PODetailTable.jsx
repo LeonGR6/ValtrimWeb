@@ -59,7 +59,8 @@ const getBulkProgressLabel = (bulkUpdateState) => {
 };
 
 function ActionButton({ disabled = false, line, onEditQuickBooksLine }) {
-  const canEditQbLine = Boolean(line.poLineNumber);
+  // Rows that combine several QuickBooks lines cannot be edited as one QB line.
+  const canEditQbLine = Boolean(line.poLineNumber) && !String(line.poLineNumber).includes(',');
   const canAddQbLine = line.status === 'missing-qb' && Boolean(line.pdfLineNumber);
 
   if ((!canEditQbLine && !canAddQbLine) || !onEditQuickBooksLine) {
@@ -219,6 +220,28 @@ function GroupedPdfDescription({ line, description }) {
   );
 }
 
+const UNVERIFIED_FIELD_LABELS = {
+  hand: 'hand',
+  actual_height: 'actual height',
+  material: 'material',
+  bore_prep: 'bore',
+  slat_direction: 'slat direction',
+  core: 'core',
+  hardware_finish: 'finish',
+};
+
+const formatUnverifiedAttribute = (attribute) => {
+  const label = UNVERIFIED_FIELD_LABELS[attribute.field] || String(attribute.field || '').replaceAll('_', ' ');
+
+  if (attribute.stated_by === 'BOTH') {
+    return `${label} differs by up to 1/8" (${attribute.value})`;
+  }
+
+  const source = attribute.stated_by === 'QUICKBOOKS' ? 'QuickBooks' : 'vendor';
+
+  return `${label} (only ${source} states ${attribute.value})`;
+};
+
 function DescriptionCell({ line, type }) {
   const description = type === 'pdf'
     ? line.vendorDescription?.description
@@ -245,6 +268,11 @@ function DescriptionCell({ line, type }) {
       {type === 'pdf' && line.sourceMessage && (
         <div className="pdt-ai-reason">
           <strong>{line.status === 'suggested' || line.aiApplied ? 'AI reason' : 'Note'}:</strong> {line.sourceMessage}
+        </div>
+      )}
+      {type === 'qb' && line.unverifiedAttributes?.length > 0 && (
+        <div className="pdt-ai-reason pdt-unverified">
+          <strong>Not verified:</strong> {line.unverifiedAttributes.map(formatUnverifiedAttribute).join(', ')}
         </div>
       )}
       {type === 'qb' && line.matchType && (

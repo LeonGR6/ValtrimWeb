@@ -154,8 +154,18 @@ const mapLineStatus = (line) => {
   return 'review';
 };
 
+const formatDiscrepancyClass = (value) => String(value)
+  .toLowerCase()
+  .replace(/\b\w/g, (char) => char.toUpperCase());
+
 const formatIssueType = (line) => {
   if (line.status === 'MATCHED') return null;
+
+  // Specific classifications from the reconciliation engine (requirements part 2, section 22).
+  if (Array.isArray(line.discrepancy_classes) && line.discrepancy_classes.length > 0) {
+    return line.discrepancy_classes.map(formatDiscrepancyClass).join(' + ');
+  }
+
   if (!line.type) return line.message || 'Review';
 
   if (line.type === 'LINE_NOT_FOUND_IN_QB') {
@@ -641,6 +651,8 @@ const normalizeDetailLine = (sourceLine, index, po) => {
     aiReason: line.ai_reason ?? null,
     matchRule: line.match_rule ?? null,
     matchType: line.match_type ?? null,
+    discrepancyClasses: Array.isArray(line.discrepancy_classes) ? line.discrepancy_classes : [],
+    unverifiedAttributes: Array.isArray(line.unverified_attributes) ? line.unverified_attributes : [],
   };
 };
 

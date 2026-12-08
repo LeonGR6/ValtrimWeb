@@ -948,6 +948,10 @@ body.dark-mode .pdt-row--suggested td {
   font-size: 12px;
 }
 
+.pdt-unverified strong {
+  color: #b45309;
+}
+
 .pdt-no-match {
   font-style: italic;
   color: var(--text-muted);

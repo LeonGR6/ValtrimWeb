@@ -8,6 +8,7 @@ const binary = item.binary || {};
 const MONEY_TOL = 0.05;
 const QTY_TOL = 0.0001;
 const ACTUAL_DIMENSION_TOL_INCHES = 1 / 32;
+const DOOR_SIZE_HEIGHT_TOL_INCHES = 0.125;
 
 // Must stay in sync with COMPARISON_FIELDS in "Reconcile PDF vs QB V2".
 const COMPARISON_FIELDS = [
@@ -19,7 +20,14 @@ const COMPARISON_FIELDS = [
   { field: 'material', discrepancy_class: 'MATERIAL MISMATCH' },
   { field: 'bore_prep', discrepancy_class: 'BORE PREPARATION MISMATCH' },
   { field: 'slat_direction', discrepancy_class: 'LOUVER ORIENTATION MISMATCH' },
+  { field: 'panel_count', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
   { field: 'door_model', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'hardware_series', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'hardware_function', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'hardware_design', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'hardware_rose', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
+  { field: 'hardware_finish', discrepancy_class: 'FINISH MISMATCH' },
+  { field: 'smart_tech', discrepancy_class: 'PRODUCT MODEL MISMATCH' },
 ];
 
 function hasValue(value) {
@@ -665,8 +673,12 @@ function attributeConflicts(pdfAllocations, qbAllocations, correction) {
 
     if (!hasValue(pdfValue) || !hasValue(qbValue)) continue;
 
+    const carpetCut = pdfAttributes.height_source === 'CARPET_CUT' || qbAttributes.height_source === 'CARPET_CUT';
+    const tolerance = spec.field === 'actual_height' && !carpetCut
+      ? DOOR_SIZE_HEIGHT_TOL_INCHES
+      : ACTUAL_DIMENSION_TOL_INCHES;
     const differs = spec.numeric
-      ? Math.abs(Number(pdfValue) - Number(qbValue)) > ACTUAL_DIMENSION_TOL_INCHES
+      ? Math.abs(Number(pdfValue) - Number(qbValue)) > tolerance
       : String(pdfValue) !== String(qbValue);
 
     if (differs) {

@@ -151,6 +151,47 @@ function buildDoorSwingWarnings(data, matchedLines, existingWarnings) {
   return warnings;
 }
 
+// Requirements part 2, section 22: specific discrepancy classifications.
+const TYPE_DISCREPANCY_CLASSES = {
+  QTY_MISMATCH: ['QUANTITY MISMATCH'],
+  PRICE_MISMATCH: ['UNIT PRICE MISMATCH'],
+  TOTAL_MISMATCH: ['EXTENDED PRICE MISMATCH'],
+  QTY_PRICE_MISMATCH: ['QUANTITY MISMATCH', 'UNIT PRICE MISMATCH'],
+  LINE_NOT_FOUND_IN_QB: ['MISSING PRODUCT'],
+  LINE_NOT_FOUND_IN_PDF: ['MISSING PRODUCT'],
+  REQUIRES_CONFIRMATION: ['REQUIRES CONFIRMATION'],
+  MISSING_ASSEMBLY_COMPONENT: ['MISSING ASSEMBLY COMPONENT'],
+  DESCRIPTION_MISMATCH: ['PRODUCT MODEL MISMATCH'],
+};
+
+function discrepancyClasses(line) {
+  if (line.status === 'MATCHED') return [];
+
+  const explicit = compactArray(line.discrepancy_classes);
+
+  if (explicit.length) return [...new Set(explicit)];
+
+  const fromDifferences = compactArray(line.description_differences)
+    .map((difference) => difference.discrepancy_class)
+    .filter(Boolean);
+
+  if (fromDifferences.length) return [...new Set(fromDifferences)];
+
+  return TYPE_DISCREPANCY_CLASSES[line.type] || [];
+}
+
+function countDiscrepancyClasses(lines) {
+  const counts = {};
+
+  for (const line of lines) {
+    for (const discrepancyClass of compactArray(line.discrepancy_classes)) {
+      counts[discrepancyClass] = (counts[discrepancyClass] || 0) + 1;
+    }
+  }
+
+  return counts;
+}
+
 function cleanAllocation(allocation) {
   return compactObject({
     line: allocation.line,
@@ -206,7 +247,12 @@ function cleanComparisonLine(line) {
       qb_value: difference.qb_value,
       discrepancy_class: difference.discrepancy_class,
     })),
-    discrepancy_classes: compactArray(line.discrepancy_classes),
+    discrepancy_classes: discrepancyClasses(line),
+    unverified_attributes: compactArray(line.unverified_attributes).map((attribute) => compactObject({
+      field: attribute.field,
+      stated_by: attribute.stated_by,
+      value: attribute.value,
+    })),
     price_missing: line.price_missing === true ? true : undefined,
 
     match_score: isMatched ? line.match_score : undefined,
@@ -269,6 +315,8 @@ const summary = compactObject({
   price_mismatches_count: discrepancies.filter((line) => String(line.type || '').includes('PRICE')).length,
   description_mismatches_count: discrepancies.filter((line) => line.type === 'DESCRIPTION_MISMATCH').length,
   requires_confirmation_count: discrepancies.filter((line) => line.type === 'REQUIRES_CONFIRMATION').length,
+  discrepancy_class_counts: countDiscrepancyClasses(discrepancies),
+  unverified_matches_count: matchedLines.filter((line) => compactArray(line.unverified_attributes).length > 0).length,
   pdf_not_in_qb: discrepancies.filter((line) => line.type === 'LINE_NOT_FOUND_IN_QB').length,
   qb_not_in_pdf: discrepancies.filter((line) => line.type === 'LINE_NOT_FOUND_IN_PDF').length,
   bundle_matches_count: matchedLines.filter((line) => (

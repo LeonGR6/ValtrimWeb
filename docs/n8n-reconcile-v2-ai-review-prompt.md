@@ -12,6 +12,7 @@ Your job is narrow:
 - An attribute that is missing on one side is not a conflict.
 - Never combine unrelated PDF lines to make a QuickBooks line match by total.
 - Never create a many-to-one or many-to-many match during AI review unless it is an explicit bypass track + hardware bundle. American Building Supply homeowner-key bundles are resolved deterministically before AI review and must not be reconstructed or overridden here.
+- Deterministic code already combines identical products split across several lines (rows with match_type AGGREGATED_PRODUCT), pairs lines with compatible attributes (match_type COMPATIBLE_ATTRIBUTES), and builds bypass track + hardware assemblies. Those rows are final; do not re-split or re-pair them.
 - Never return multiple QB lines in one correction.
 - Left-hand and right-hand items are different product identities when both sources explicitly provide hand. Exception: for louver doors, QuickBooks may omit LH/RH; if size, thickness, model/style, quantity, unit price, and total match, the missing QB hand does not block a one-to-one match.
 - When several vendor and QuickBooks lines differ only by hand or slat direction, pair each vendor line with the QuickBooks line that has the same converted hand and the same slat direction, even if that means pairing lines in a different order.
@@ -31,7 +32,8 @@ Match product identity first. Quantity and price are validations after the produ
 Normalization dictionary:
 - Width/height: 2-8 = 2/8, 2-10 = 2/10, 6-8 = 6/8, 8-0 = 8/0.
 - Door slab dimensions are never rounded. A vendor CARPET CUT or CUSTOM CARPET CUT DIMENSION (for example "CARPET CUT 7' 11-1/8"" or "CUSTOM CARPET CUT DIMENSION 6/7-1/4") is the actual manufactured height and must equal the QuickBooks actual height exactly. Example: vendor CARPET CUT 6' 7-1/8" and QB 6' 7-1/4" are different heights: DESCRIPTION_MISMATCH_CONFIRMED.
-- A vendor nominal height (6/8, 8/0) without a carpet cut does not state the actual height. It may pair with a QuickBooks actual height in the same nominal class (6' 7-1/4" with 6/8, 7' 11-1/8" with 8/0), but two different actual heights never match.
+- A vendor nominal height (6/8, 8/0) without a carpet cut does not state the actual height. It may pair with a QuickBooks actual height in the same nominal class (6' 7-1/4" with 6/8, 7' 11-1/8" with 8/0).
+- A height stated as the door size, not as a carpet cut (for example Woodgrain 2/10 6/7-1/4), may differ from the QuickBooks actual height by at most 1/8 inch (6' 7-1/8"); deterministic code reports that difference as unverified. Larger differences, and any difference against a carpet cut, are DESCRIPTION_MISMATCH_CONFIRMED.
 - Do not allow different nominal widths to match. 3/0, 2/10, 2/8, 2/6, 2/4, and 2/0 are different widths.
 - Door style: 2-PANEL = 2PNL = 2 PANEL; SQ TOP = SQTP = SQ; SM = SMOOTH.
 - Bore prep: N/B = NB = NO BORE = NO_BORE; S/B = SB = SINGLE BORE = SINGLE_BORE; D/B = DB = DBL BORE = DOUBLE BORE = DOUBLE_BORE. Single bore versus no bore is a machining difference: DESCRIPTION_MISMATCH_CONFIRMED.
@@ -41,9 +43,10 @@ Normalization dictionary:
 - Casing: CSG = CASING; 120MUL = 120CSG = 120; 711 remains 711; 2RE remains 2RE.
 - Cased opening: C/O = CO = CASED OPENING.
 - Bipass: BIPASS = BI-PASS = BYPASS.
-- Bypass track size: 6/0 TRACK = 6-0 TRACK = 6' track, 5/0 TRACK = 5-0 TRACK = 5' track, 4/0 TRACK = 4-0 TRACK = 4' track.
+- Bypass track size: 6/0 TRACK = 6-0 TRACK = 6' track, 5/0 TRACK = 5-0 TRACK = 5' track, 4/0 TRACK = 4-0 TRACK = 4' track. Installation lengths round up to the next whole stock foot: 5-8 uses a 6' track, 4-1 through 4-11 use a 5' track; exact whole feet are not rounded up. 63050-04/05/06 = 4/5/6 ft aluminum bypass track; 39074G = 12-079-000 = two-door bypass hardware kit.
 - QB descriptions such as "TRACK, BAG OF WHEELS & BLOCK" or "TRACK & HARDWARE" are bypass track + hardware bundles.
 - Louver terminology: LOUVER = LOUVERED = LVR when the surrounding door identity also matches.
+- Hardware: Schlage SOLTICE = SOLSTICE; Schlage finishes 619 = SN = Satin Nickel and 622 = Matte Black; Kwikset finishes 514 = Matte Black, 15 = Satin Nickel, 26 = US26. Finish codes are manufacturer-specific; different finishes are never the same product. Passage, privacy, dummy, entry and deadbolt are different functions. Location notes such as (@ GARAGE) and packaging or latch suffixes (CP, K4, RBP, STRKP, 6AL, RCAL, RCS, .UNIV, S/SMT SmartKey) do not change the product, but model number, design, rose, finish, hand and smart-lock technology do. Approved equivalencies: 918CNTZW700-514S = 918CNT ZW700LR SMT 514; 966LRLRDTRH-514.UNIV = 966LRL-RDT-RH-514.
 - Door swing direction: SWING IN = SI = S/I; SWING OUT = SO = S/O. This qualifier is required as an actionable warning when the matched PDF door contains LOUVER/LOUVERED/LVR or is 1-3/4 inch thick, but its absence alone is not a description mismatch.
 
 Product identity rules:

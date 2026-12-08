@@ -113,7 +113,7 @@ if command == 'backup':
     target = BACKUP_DIR / 'workflow-full-backup.json'
     target.write_text(json.dumps(workflow, indent=2, ensure_ascii=False))
     print(f'Saved full workflow ({len(workflow["nodes"])} nodes) to {target}')
-    print('Live fields vs pre-Phase 0 backups:')
+    print('Live fields vs saved backup:')
     compare(workflow, 'backup')
 
 elif command == 'deploy':
@@ -166,17 +166,17 @@ elif command == 'rollback':
 
     restored = api('PUT', f'/workflows/{WORKFLOW_ID}', body)
     print('After rollback PUT:', summary(restored))
-    print('Restored fields vs pre-Phase 0 backups:')
+    print('Restored fields vs saved backup:')
     compare(api('GET', f'/workflows/{WORKFLOW_ID}'), 'backup')
 
 elif command == 'verify':
-    print('Live (draft) fields vs Phase 0 files:')
+    print('Live (draft) fields vs repo files:')
     draft_ok = compare(workflow, 'phase0')
-    print('Draft matches Phase 0:', draft_ok)
+    print('Draft matches repo files:', draft_ok)
     active_version = workflow.get('activeVersion')
     if isinstance(active_version, dict) and active_version.get('nodes'):
-        print('Published version fields vs Phase 0 files:')
+        print('Published version fields vs repo files:')
         published_ok = compare({'nodes': active_version['nodes']}, 'phase0')
-        print('Published matches Phase 0:', published_ok)
+        print('Published matches repo files:', published_ok)
     else:
         print('No separate published version payload returned; active =', workflow.get('active'))
