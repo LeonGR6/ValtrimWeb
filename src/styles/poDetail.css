@@ -1818,3 +1818,34 @@ body.dark-mode .pdt-row--suggested td {
   border-color: var(--input-border);
   background: var(--tab-bg);
 }
+
+.pdh-reprocess-button {
+  background: transparent;
+  border-color: var(--table-link, #1d4ed8);
+  color: var(--table-link, #1d4ed8);
+}
+
+.pdh-reprocess-button:hover {
+  background: var(--tab-bg);
+}
+
+.pdh-reprocess-button:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.pdt-review-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.pdt-review-option--disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.pdt-review-outdated {
+  color: #b45309;
+  font-weight: 600;
+}

@@ -257,6 +257,21 @@ function cleanComparisonLine(line) {
     })),
     price_missing: line.price_missing === true ? true : undefined,
     applied_rules: compactArray(line.applied_rules),
+    overridden_differences: compactArray(line.overridden_differences).map((difference) => compactObject({
+      field: difference.field,
+      pdf_value: difference.pdf_value,
+      qb_value: difference.qb_value,
+      discrepancy_class: difference.discrepancy_class,
+    })),
+    employee_review: line.employee_review ? compactObject({
+      decision: line.employee_review.decision,
+      rule_proposal_status: line.employee_review.rule_proposal_status,
+      note: line.employee_review.note,
+      reviewed_by: line.employee_review.reviewed_by,
+      reviewed_at: line.employee_review.reviewed_at,
+      review_po_number: line.employee_review.review_po_number,
+      outdated: line.employee_review.outdated === true ? true : undefined,
+    }) : undefined,
 
     match_score: isMatched ? line.match_score : undefined,
     match_similarity: isMatched ? line.match_similarity : undefined,
@@ -320,6 +335,8 @@ const summary = compactObject({
   requires_confirmation_count: discrepancies.filter((line) => line.type === 'REQUIRES_CONFIRMATION').length,
   discrepancy_class_counts: countDiscrepancyClasses(discrepancies),
   unverified_matches_count: matchedLines.filter((line) => compactArray(line.unverified_attributes).length > 0).length,
+  employee_confirmed_count: matchedLines.concat(discrepancies).filter((line) => line.match_type === 'EMPLOYEE_CONFIRMED').length,
+  employee_reviewed_rows_count: matchedLines.concat(discrepancies).filter((line) => line.employee_review).length,
   pdf_not_in_qb: discrepancies.filter((line) => line.type === 'LINE_NOT_FOUND_IN_QB').length,
   qb_not_in_pdf: discrepancies.filter((line) => line.type === 'LINE_NOT_FOUND_IN_PDF').length,
   bundle_matches_count: matchedLines.filter((line) => (

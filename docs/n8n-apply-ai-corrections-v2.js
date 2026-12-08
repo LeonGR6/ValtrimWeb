@@ -661,7 +661,27 @@ function lineAttributes(side, lineRef) {
   return data.line_attributes?.[side]?.[lineKey(lineRef)] ?? null;
 }
 
+// Pairs an employee marked as different products (computed by "Reconcile PDF vs QB V2").
+const REJECTED_PAIRS = new Set(
+  asArray(data.rejected_pairs).map((pair) => `${lineKey(pair.pdf_line)}|${lineKey(pair.qb_line)}`)
+);
+
 function attributeConflicts(pdfAllocations, qbAllocations, correction) {
+  // An employee decision always wins over an AI suggestion.
+  for (const pdfAllocation of pdfAllocations) {
+    for (const qbAllocation of qbAllocations) {
+      if (REJECTED_PAIRS.has(`${lineKey(pdfAllocation.line)}|${lineKey(qbAllocation.line)}`)) {
+        return [{
+          field: 'employee_decision',
+          pdf_value: `vendor line ${pdfAllocation.line}`,
+          qb_value: `QuickBooks line ${qbAllocation.line}`,
+          discrepancy_class: 'PRODUCT MODEL MISMATCH',
+          employee_rejected: true,
+        }];
+      }
+    }
+  }
+
   // Bundles and grouped corrections are validated by their own rules.
   if (pdfAllocations.length !== 1 || qbAllocations.length !== 1) return [];
   if (correctionLooksLikeAllowedBundle(correction)) return [];
@@ -712,7 +732,9 @@ function buildAttributeConflictLine(correction, conflicts, pdfAllocations, qbAll
     match_rule: 'DETERMINISTIC_ATTRIBUTE_GUARD',
     description_differences: conflicts,
     discrepancy_classes: [...new Set(conflicts.map((conflict) => conflict.discrepancy_class))],
-    message: `AI suggested these lines are the same product, but attributes stated on both sides conflict. ${details}`,
+    message: conflicts.some((conflict) => conflict.employee_rejected)
+      ? 'AI suggested these lines are the same product, but an employee marked them as different products. The AI suggestion was not applied.'
+      : `AI suggested these lines are the same product, but attributes stated on both sides conflict. ${details}`,
   };
 }
 

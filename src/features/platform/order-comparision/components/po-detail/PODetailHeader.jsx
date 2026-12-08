@@ -49,6 +49,8 @@ export default function PODetailHeader({
   readOnly = false,
   workflowStatusValue = 'PENDING',
   isUpdatingStatus = false,
+  isReprocessing = false,
+  onReprocess,
   onViewPdf,
   onWorkflowStatusChange,
 }) {
@@ -96,6 +98,17 @@ export default function PODetailHeader({
             <span className="pdh-confirmation pdh-confirmation--received">Approved for Workflow</span>
           ) : (
             <span className="pdh-confirmation pdh-confirmation--pending">Pending Human Review</span>
+          )}
+          {!readOnly && onReprocess && (
+            <button
+              className="pdh-pdf-button pdh-reprocess-button"
+              disabled={isReprocessing}
+              title="Compare again with the current rules and review decisions, reusing the saved PDF extraction when available."
+              type="button"
+              onClick={onReprocess}
+            >
+              {isReprocessing ? 'Reprocessing...' : 'Reprocess'}
+            </button>
           )}
           <button className="pdh-pdf-button" type="button" onClick={onViewPdf}>
             View PDF

@@ -7,19 +7,22 @@ export const REVIEW_DECISIONS = [
     value: 'SAME_PRODUCT_PERMANENT',
     label: 'Same product - remember permanently',
     shortLabel: 'Same product (remember)',
-    description: 'Saved as a proposed rule. It is used in future comparisons only after an authorized employee approves it.',
+    description: 'Pairs these lines on this PO now. For other POs it is a proposed rule, used only after an authorized employee approves it.',
+    requiresPair: true,
   },
   {
     value: 'SAME_PRODUCT_THIS_PO',
     label: 'Same product - match this PO only',
     shortLabel: 'Same product (this PO)',
-    description: 'Applies to this purchase order only. No rule is created.',
+    description: 'Pairs these lines on this purchase order only; quantity and price are still checked. No rule is created.',
+    requiresPair: true,
   },
   {
     value: 'DIFFERENT_PRODUCT',
     label: 'Different product - never automatically match',
     shortLabel: 'Different product',
-    description: 'The vendor and QuickBooks lines are different products and must not be matched automatically.',
+    description: 'These vendor and QuickBooks descriptions are never matched automatically again for this vendor, including by AI review.',
+    requiresPair: true,
   },
   {
     value: 'MISSING_INFORMATION',
@@ -63,6 +66,17 @@ const normalizeRefList = (value) => {
 // Stable key for a comparison row: vendor line references | QuickBooks line references.
 export const buildReviewKey = (line) => (
   `${normalizeRefList(line?.pdfLineNumber ?? line?.pdf_line)}|${normalizeRefList(line?.poLineNumber ?? line?.qb_line)}`
+);
+
+const singleRef = (value) => {
+  const refs = normalizeRefList(value);
+
+  return refs !== '-' && !refs.includes(',');
+};
+
+// Decisions about product identity need exactly one vendor line and one QuickBooks line.
+export const canDecideProductIdentity = (line) => (
+  singleRef(line?.pdfLineNumber ?? line?.pdf_line) && singleRef(line?.poLineNumber ?? line?.qb_line)
 );
 
 export const isReviewableLine = (line) => (

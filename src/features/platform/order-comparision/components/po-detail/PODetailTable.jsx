@@ -285,6 +285,14 @@ function DescriptionCell({ line, type }) {
           <strong>{line.status === 'suggested' || line.aiApplied ? 'AI reason' : 'Note'}:</strong> {line.sourceMessage}
         </div>
       )}
+      {type === 'qb' && line.overriddenDifferences?.length > 0 && (
+        <div className="pdt-ai-reason pdt-unverified">
+          <strong>Overridden by employee:</strong>{' '}
+          {line.overriddenDifferences.map((difference) => (
+            `${UNVERIFIED_FIELD_LABELS[difference.field] || String(difference.field || '').replaceAll('_', ' ')} (vendor ${difference.pdf_value}, QB ${difference.qb_value})`
+          )).join(', ')}
+        </div>
+      )}
       {type === 'qb' && line.unverifiedAttributes?.length > 0 && (
         <div className="pdt-ai-reason pdt-unverified">
           <strong>Not verified:</strong> {line.unverifiedAttributes.map(formatUnverifiedAttribute).join(', ')}
@@ -478,9 +486,12 @@ export default function PODetailTable({
                   </td> */}
                     <td>
                       <span className="pdt-issue-type">{line.issueType ?? '-'}</span>
-                      {reviewsByKey?.get(buildReviewKey(line)) && isReviewableLine(line) && (
+                      {reviewsByKey?.get(buildReviewKey(line)) && (
                         <div className="pdt-review-badge" title={reviewsByKey.get(buildReviewKey(line)).note || ''}>
                           Reviewed: {formatReviewSummary(reviewsByKey.get(buildReviewKey(line)))}
+                          {line.employeeReview?.outdated && (
+                            <span className="pdt-review-outdated"> - document changed since this decision</span>
+                          )}
                         </div>
                       )}
                     </td>

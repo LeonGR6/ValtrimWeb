@@ -661,6 +661,8 @@ const normalizeDetailLine = (sourceLine, index, po) => {
     matchType: line.match_type ?? null,
     discrepancyClasses: Array.isArray(line.discrepancy_classes) ? line.discrepancy_classes : [],
     unverifiedAttributes: Array.isArray(line.unverified_attributes) ? line.unverified_attributes : [],
+    employeeReview: line.employee_review || null,
+    overriddenDifferences: Array.isArray(line.overridden_differences) ? line.overridden_differences : [],
   };
 };
 
@@ -996,6 +998,7 @@ export default function PODetailPage() {
   const [reviews, setReviews] = useState([]);
   const [reviewLoadError, setReviewLoadError] = useState('');
   const [reviewState, setReviewState] = useState({ error: '', isSaving: false, line: null });
+  const [isReprocessing, setIsReprocessing] = useState(false);
   const persistedNote = order?.note || '';
 
   const refreshPurchaseOrderDetails = useCallback(async () => {
@@ -1115,6 +1118,42 @@ export default function PODetailPage() {
   }, [poId]);
 
   const reviewsByKey = latestReviewsByKey(reviews);
+
+  const handleReprocess = async () => {
+    if (isReprocessing) return;
+
+    const confirmed = window.confirm(
+      `Reprocess PO ${poId} with the current rules and review decisions? ` +
+      'QuickBooks is read again; the saved PDF extraction is reused when available.'
+    );
+
+    if (!confirmed) return;
+
+    setIsReprocessing(true);
+
+    try {
+      const result = await reconcilePurchaseOrderWithCurrentPdf(poId, { reuseExtraction: true });
+
+      addToast({
+        tone: 'success',
+        title: 'PO reprocessed',
+        message: `PO ${poId} was compared again with the current rules and review decisions.`,
+      });
+      getPersistenceNotifications(result).forEach(addToast);
+
+      await refreshPurchaseOrderDetails();
+      setReviews(await fetchReconciliationReviews(poId));
+    } catch (error) {
+      console.error('Error reprocessing purchase order:', error);
+      addToast({
+        tone: 'error',
+        title: 'Reprocess failed',
+        message: error.message || 'Could not reprocess the purchase order.',
+      });
+    } finally {
+      setIsReprocessing(false);
+    }
+  };
 
   const handleReviewLine = (line) => {
     setReviewState({ error: '', isSaving: false, line });
@@ -1971,6 +2010,8 @@ export default function PODetailPage() {
             readOnly={!canManagePurchaseOrders}
             workflowStatusValue={order.workflowStatusRaw || 'PENDING'}
             isUpdatingStatus={isUpdatingStatus}
+            isReprocessing={isReprocessing}
+            onReprocess={canManagePurchaseOrders ? handleReprocess : undefined}
             onWorkflowStatusChange={canManagePurchaseOrders ? handleWorkflowStatusChange : undefined}
             onViewPdf={handleViewPdf}
           />

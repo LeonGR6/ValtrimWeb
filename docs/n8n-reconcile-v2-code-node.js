@@ -273,6 +273,102 @@ const RULE_SOURCE = Array.isArray(input.normalization_rules) && input.normalizat
 // Section 25, step 2: the vendor is identified before any line is normalized.
 const VENDOR = resolveVendor();
 
+// Employee review decisions (requirements part 2, section 24), loaded by n8n from
+// public.reconciliation_reviews (latest decision per PO row). Decisions on another PO only count
+// when they are DIFFERENT_PRODUCT or an APPROVED permanent alias for the same vendor.
+const CURRENT_PO_NUMBER = String(pdfData.po_number || qbData.qb_po_number || input.po_number || '').trim();
+const REVIEW_DECISION_ROWS = Array.isArray(input.review_decisions) ? input.review_decisions.filter(Boolean) : [];
+
+function descriptionKey(value) {
+  return cleanText(value).replace(/[^A-Z0-9]+/g, ' ').trim();
+}
+
+function normalizeReviewRefs(value) {
+  if (value === null || value === undefined || value === '') return '-';
+
+  const refs = String(value)
+    .split(',')
+    .map((ref) => ref.trim())
+    .filter(Boolean)
+    .map((ref) => (/^\d+(?:\.0+)?$/.test(ref) ? String(Number(ref)) : ref));
+
+  return refs.length ? refs.join(',') : '-';
+}
+
+function reviewKeyFor(pdfRef, qbRef) {
+  return `${normalizeReviewRefs(pdfRef)}|${normalizeReviewRefs(qbRef)}`;
+}
+
+function isSingleReviewRef(value) {
+  const refs = normalizeReviewRefs(value);
+
+  return refs !== '-' && !refs.includes(',');
+}
+
+function pairDescriptionKey(pdfDescription, qbDescription) {
+  return `${descriptionKey(pdfDescription)}||${descriptionKey(qbDescription)}`;
+}
+
+function summarizeReview(review) {
+  return {
+    decision: review.decision,
+    rule_proposal_status: review.rule_proposal_status || null,
+    note: review.note || null,
+    reviewed_by: review.created_by_email || null,
+    reviewed_at: review.created_at || null,
+    review_po_number: review.po_number || null,
+  };
+}
+
+function buildReviewDecisionIndex(rows) {
+  const poReviews = new Map();
+  const rejected = new Set();
+  const confirmed = [];
+
+  for (const review of rows) {
+    const samePo = String(review.po_number || '').trim() === CURRENT_PO_NUMBER && Boolean(CURRENT_PO_NUMBER);
+    const vendorOk = !review.vendor_key || review.vendor_key === VENDOR.key;
+
+    if (samePo && review.review_key) poReviews.set(String(review.review_key), review);
+
+    const pairable = (
+      hasValue(review.pdf_description) &&
+      hasValue(review.qb_description) &&
+      isSingleReviewRef(review.pdf_line) &&
+      isSingleReviewRef(review.qb_line)
+    );
+
+    if (!pairable || !vendorOk) continue;
+
+    const pairKey = pairDescriptionKey(review.pdf_description, review.qb_description);
+
+    if (review.decision === 'DIFFERENT_PRODUCT') {
+      rejected.add(pairKey);
+    } else if (samePo && (review.decision === 'SAME_PRODUCT_THIS_PO' || review.decision === 'SAME_PRODUCT_PERMANENT')) {
+      confirmed.push({ review, pairKey, scope: 'THIS_PO' });
+    } else if (review.decision === 'SAME_PRODUCT_PERMANENT' && review.rule_proposal_status === 'APPROVED') {
+      confirmed.push({ review, pairKey, scope: 'APPROVED_ALIAS' });
+    }
+  }
+
+  // A confirmation on this PO wins over a rejection recorded on another PO.
+  for (const entry of confirmed) {
+    if (entry.scope === 'THIS_PO') rejected.delete(entry.pairKey);
+  }
+
+  confirmed.sort((a, b) => (a.scope === b.scope ? 0 : a.scope === 'THIS_PO' ? -1 : 1));
+
+  return { poReviews, rejected, confirmed };
+}
+
+const REVIEW_INDEX = buildReviewDecisionIndex(REVIEW_DECISION_ROWS);
+
+function isRejectedPair(pdfLine, qbLine) {
+  if (!REVIEW_INDEX.rejected.size || !pdfLine || !qbLine) return false;
+
+  return REVIEW_INDEX.rejected.has(pairDescriptionKey(pdfLine.description, qbLine.description));
+}
+
 function ruleAppliesToVendor(rule, vendorKey) {
   return !rule.vendors.length || rule.vendors.includes(vendorKey);
 }
@@ -2126,6 +2222,9 @@ function lineSortValue(line) {
 }
 
 function pairEligible(pdfLine, qbLine) {
+  // An employee marked these two descriptions as different products.
+  if (isRejectedPair(pdfLine, qbLine)) return false;
+
   const pdfHand = pdfLine?.normalized?.comparisonHand;
   const qbHand = qbLine?.normalized?.comparisonHand;
 
@@ -2657,6 +2756,7 @@ function isHomogeneousGroup(group) {
   const lines = [...group.pdf, ...group.qb];
 
   if (lines.some((line) => line.priceMissing)) return false;
+  if (group.pdf.some((pdfLine) => group.qb.some((qbLine) => isRejectedPair(pdfLine, qbLine)))) return false;
 
   for (let left = 0; left < lines.length; left += 1) {
     for (let right = left + 1; right < lines.length; right += 1) {
@@ -2968,6 +3068,7 @@ function positionPairEligible(pdfLine, qbLine) {
   const qbProduct = qbLine.normalized;
 
   return (
+    !isRejectedPair(pdfLine, qbLine) &&
     pdfProduct.category === qbProduct.category &&
     COMPATIBLE_PAIR_CATEGORIES.has(pdfProduct.category) &&
     Boolean(pdfProduct.size?.width) &&
@@ -3074,12 +3175,65 @@ const absHomeownerKeysMatches = absHomeownerKeysRows.filter((row) => row.status 
 const absHomeownerKeysDiscrepancies = absHomeownerKeysRows.filter((row) => row.status !== 'MATCHED');
 const bundleMatches = [...bypassBundleMatches, ...absHomeownerKeysMatches];
 const groups = new Map();
+let residualPdf = residualPdfLines(pdfLines);
+let residualQb = qbLines.filter((qbLine) => !qbLine.used);
+const employeeConfirmedRows = [];
 
-for (const line of residualPdfLines(pdfLines)) {
+function buildEmployeeConfirmedRow(pdfLine, qbLine, entry) {
+  const group = {
+    product_key: pdfLine.normalized.productKey,
+    product_label: pdfLine.normalized.productLabel,
+    item_description: pdfLine.normalized.itemDescription,
+    category: pdfLine.normalized.category,
+  };
+  const pdfAgg = aggregateGroup([pdfLine]);
+  const qbAgg = aggregateGroup([qbLine]);
+  const overridden = identityConflicts(pdfLine, qbLine);
+  const isMatch = pairIsMatch(pdfAgg, qbAgg);
+  const base = isMatch ? buildMatchedRow(group, pdfAgg, qbAgg) : buildDiscrepancyRow(group, pdfAgg, qbAgg);
+  const who = entry.review.created_by_email ? ` by ${entry.review.created_by_email}` : '';
+  const scopeText = entry.scope === 'THIS_PO'
+    ? `Confirmed as the same product for this PO${who}.`
+    : `Same product through an approved employee alias (PO ${entry.review.po_number}${who}).`;
+  const overriddenText = overridden.length
+    ? ` Attribute differences overridden by that decision: ${overridden.map((conflict) => `${conflict.field} (Vendor=${conflict.pdf_value}, QuickBooks=${conflict.qb_value})`).join(', ')}.`
+    : '';
+
+  return {
+    row: withUnverified({
+      ...base,
+      match_type: 'EMPLOYEE_CONFIRMED',
+      match_rule: entry.scope === 'THIS_PO' ? 'EMPLOYEE_SAME_PRODUCT_THIS_PO' : 'APPROVED_EMPLOYEE_ALIAS',
+      overridden_differences: overridden.length ? overridden : undefined,
+      employee_review: summarizeReview(entry.review),
+      message: isMatch ? `${scopeText}${overriddenText}` : `${base.message} ${scopeText}${overriddenText}`,
+    }, [pdfLine], [qbLine]),
+    isMatch,
+  };
+}
+
+// Employee "same product" decisions are applied before the automatic comparison. Quantity and
+// price are still validated; each source line is allocated once.
+for (const entry of REVIEW_INDEX.confirmed) {
+  const [pdfKey, qbKey] = entry.pairKey.split('||');
+  const refMatches = (line, ref) => normalizeReviewRefs(line.line) === normalizeReviewRefs(ref);
+  const pdfCandidates = residualPdf.filter((line) => descriptionKey(line.description) === pdfKey);
+  const qbCandidates = residualQb.filter((line) => descriptionKey(line.description) === qbKey);
+  const pdfLine = pdfCandidates.find((line) => entry.scope === 'THIS_PO' && refMatches(line, entry.review.pdf_line)) || pdfCandidates[0];
+  const qbLine = qbCandidates.find((line) => entry.scope === 'THIS_PO' && refMatches(line, entry.review.qb_line)) || qbCandidates[0];
+
+  if (!pdfLine || !qbLine) continue;
+
+  employeeConfirmedRows.push(buildEmployeeConfirmedRow(pdfLine, qbLine, entry));
+  residualPdf = residualPdf.filter((line) => line !== pdfLine);
+  residualQb = residualQb.filter((line) => line !== qbLine);
+}
+
+for (const line of residualPdf) {
   addGroup(groups, 'pdf', line);
 }
 
-for (const line of qbLines.filter((qbLine) => !qbLine.used)) {
+for (const line of residualQb) {
   addGroup(groups, 'qb', line);
 }
 
@@ -3093,6 +3247,8 @@ function recordRow(row, isMatch) {
 
   comparison_rows.push(row);
 }
+
+for (const { row, isMatch } of employeeConfirmedRows) recordRow(row, isMatch);
 
 const leftoverPdf = [];
 const leftoverQb = [];
@@ -3179,6 +3335,32 @@ for (const { group, line } of samePosition.remainingQb) {
   recordRow(buildDiscrepancyRow(group, aggregateGroup([]), aggregateGroup([line])), false);
 }
 
+// Show the current employee decision on the row it was made for; flag it when the documents changed.
+for (const row of comparison_rows) {
+  if (row.employee_review) continue;
+
+  const review = REVIEW_INDEX.poReviews.get(reviewKeyFor(row.pdf_line, row.qb_line));
+
+  if (!review) continue;
+
+  const changed = (
+    (hasValue(review.pdf_description) && hasValue(row.pdf_description) && descriptionKey(review.pdf_description) !== descriptionKey(row.pdf_description)) ||
+    (hasValue(review.qb_description) && hasValue(row.qb_description) && descriptionKey(review.qb_description) !== descriptionKey(row.qb_description))
+  );
+
+  row.employee_review = { ...summarizeReview(review), outdated: changed || undefined };
+}
+
+const rejected_pairs = [];
+
+if (REVIEW_INDEX.rejected.size) {
+  for (const pdfLine of pdfLines) {
+    for (const qbLine of qbLines) {
+      if (isRejectedPair(pdfLine, qbLine)) rejected_pairs.push({ pdf_line: String(pdfLine.line), qb_line: String(qbLine.line) });
+    }
+  }
+}
+
 // Audit trail (requirements part 1, door requirement 13): rules applied to the lines of each row.
 const pdfLinesByRef = new Map(pdfLines.map((line) => [String(line.line ?? '').trim(), line]));
 const qbLinesByRef = new Map(qbLines.map((line) => [String(line.line ?? '').trim(), line]));
@@ -3243,6 +3425,7 @@ const summary = {
   pdf_not_in_qb: discrepancias.filter((line) => line.type === 'LINE_NOT_FOUND_IN_QB').length,
   qb_not_in_pdf: discrepancias.filter((line) => line.type === 'LINE_NOT_FOUND_IN_PDF').length,
   bundle_matches_count: bundleMatches.length,
+  employee_confirmed_count: employeeConfirmedRows.length,
   abs_homeowner_keys_bundle_count: absHomeownerKeysRows.length,
   ai_review_items_count: ai_review_items.length,
   total_pdf: totalPdf,
@@ -3259,6 +3442,8 @@ return [{
     vendor_canonical_name: vendor.name,
     normalization_rule_source: RULE_SOURCE,
     normalization_rules_load_error: input.normalization_rules_load_error || null,
+    review_decisions_used: REVIEW_DECISION_ROWS.length,
+    rejected_pairs,
     normalization_rules_applied: [...new Set(comparison_rows.flatMap((row) => row.applied_rules || []))]
       .sort()
       .map((ruleId) => NORMALIZATION_RULES.get(ruleId))
@@ -3308,6 +3493,7 @@ return [{
       'Book doors: vendor SQUARE EDGE, DBL BOTTOM = QuickBooks BOOK (preparation only; HC vs SC is still reported). Woodgrain 2PNL SQ = Carrara and Woodgrain BIPASS PREP / BORE THRU = Valtrim bypass S/B.',
       'Pending aliases (WDLL = #730, 2 PANEL CURVE TOP SMOOTH HC = Caiman) never match; a pair that differs only by a pending alias is REQUIRES_CONFIRMATION.',
       'Lines left unpaired that share door type, size and quantity, and are each other\'s only candidate, are compared attribute by attribute so the conflicting attribute is named instead of two MISSING PRODUCT rows.',
+      'Employee decisions (requirements part 2, section 24): DIFFERENT_PRODUCT never lets the same vendor and QuickBooks descriptions be paired again (any PO of the vendor, including AI review). SAME_PRODUCT on this PO pairs the two lines even if attributes differ (listed in overridden_differences); quantity and price are still validated. A permanent alias applies to other POs only after approval.',
       'Same product plus same unit price but different quantity becomes QTY_MISMATCH.',
       'Same product plus same quantity but different unit price becomes PRICE_MISMATCH.',
       'Financial totals alone never create a product match.',

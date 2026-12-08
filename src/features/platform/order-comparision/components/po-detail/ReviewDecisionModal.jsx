@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   REVIEW_DECISIONS,
+  canDecideProductIdentity,
   formatReviewSummary,
 } from '../../utils/reconciliationReviews.js';
 
@@ -20,7 +21,13 @@ export default function ReviewDecisionModal({
   onClose,
   onSave,
 }) {
-  const [decision, setDecision] = useState(currentReview?.decision || '');
+  const canPair = canDecideProductIdentity(line);
+  const initialDecision = currentReview?.decision || '';
+  const [decision, setDecision] = useState(
+    REVIEW_DECISIONS.some((option) => option.value === initialDecision && (canPair || !option.requiresPair))
+      ? initialDecision
+      : ''
+  );
   const [note, setNote] = useState('');
 
   if (!line) return null;
@@ -75,13 +82,19 @@ export default function ReviewDecisionModal({
 
           <fieldset className="pdt-review-options" disabled={isSaving}>
             <legend>Decision</legend>
+            {!canPair && (
+              <div className="pdt-review-hint">
+                Same product / different product need one vendor line and one QuickBooks line. To pair this row with another, use Edit QB / Add QB.
+              </div>
+            )}
             {REVIEW_DECISIONS.map((option) => (
               <label
                 key={option.value}
-                className={`pdt-review-option${decision === option.value ? ' pdt-review-option--selected' : ''}`}
+                className={`pdt-review-option${decision === option.value ? ' pdt-review-option--selected' : ''}${option.requiresPair && !canPair ? ' pdt-review-option--disabled' : ''}`}
               >
                 <input
                   checked={decision === option.value}
+                  disabled={option.requiresPair && !canPair}
                   name="review-decision"
                   type="radio"
                   value={option.value}

@@ -478,7 +478,9 @@ export const sendVendorIssuesEmail = async (payload) => {
   return readWebhookResponse(response, 'Could not send the selected vendor issues.');
 };
 
-export const reconcilePurchaseOrderWithCurrentPdf = async (poNumber) => {
+// reuseExtraction: reprocess with the current rules and review decisions, reusing the vendor PDF
+// extraction saved by the last reconciliation (n8n falls back to OCR when none is saved).
+export const reconcilePurchaseOrderWithCurrentPdf = async (poNumber, { reuseExtraction = false } = {}) => {
   const currentPdf = await fetchCurrentPurchaseOrderPdf(poNumber);
   const pdfResponse = await fetch(currentPdf.signedUrl);
 
@@ -496,11 +498,21 @@ export const reconcilePurchaseOrderWithCurrentPdf = async (poNumber) => {
   formData.append('force_reconcile', 'true');
   formData.append('forceReconcile', 'true');
 
+  if (reuseExtraction) {
+    formData.append('reuse_extraction', 'true');
+    formData.append('po_number', String(poNumber));
+  }
+
   const forcedUploadUrl = new URL(
     VENDOR_PDF_UPLOAD_WEBHOOK,
     globalThis.location?.origin || 'http://localhost'
   );
   forcedUploadUrl.searchParams.set('force_reconcile', 'true');
+
+  if (reuseExtraction) {
+    forcedUploadUrl.searchParams.set('reuse_extraction', 'true');
+    forcedUploadUrl.searchParams.set('po_number', String(poNumber));
+  }
 
   const response = await fetch(forcedUploadUrl.toString(), {
     method: 'POST',

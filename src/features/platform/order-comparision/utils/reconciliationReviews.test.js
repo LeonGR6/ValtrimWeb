@@ -6,6 +6,7 @@ import {
   buildReviewKey,
   buildReviewPayload,
   formatReviewSummary,
+  canDecideProductIdentity,
   isReviewableLine,
   latestReviewsByKey,
 } from './reconciliationReviews.js';
@@ -83,4 +84,14 @@ test('the latest decision for a row is the current one', () => {
   assert.equal(latest.get('1|4').id, 3);
   assert.equal(latest.get('2|5').decision, 'PURCHASING_ERROR');
   assert.equal(formatReviewSummary(latest.get('1|4')), 'Same product (remember) (rule proposed) by buyer@valtrim.test');
+});
+
+test('same / different product decisions need one vendor line and one QuickBooks line', () => {
+  assert.equal(canDecideProductIdentity(line), true);
+  assert.equal(canDecideProductIdentity({ pdfLineNumber: '2', poLineNumber: null }), false);
+  assert.equal(canDecideProductIdentity({ pdfLineNumber: '16, 17', poLineNumber: '20' }), false);
+  assert.deepEqual(
+    REVIEW_DECISIONS.filter((decision) => decision.requiresPair).map((decision) => decision.value),
+    ['SAME_PRODUCT_PERMANENT', 'SAME_PRODUCT_THIS_PO', 'DIFFERENT_PRODUCT'],
+  );
 });
