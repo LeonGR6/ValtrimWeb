@@ -3179,22 +3179,50 @@ let residualPdf = residualPdfLines(pdfLines);
 let residualQb = qbLines.filter((qbLine) => !qbLine.used);
 const employeeConfirmedRows = [];
 
-function buildEmployeeConfirmedRow(pdfLine, qbLine, entry) {
+// One comparison row for vendor and QuickBooks lines an employee confirmed as the same product.
+// `edges` are the confirmed pairs ({ pdfLine, qbLine, entry }); with several lines on one side (one
+// vendor line split into several QuickBooks lines, or the other way) the summed quantity and total
+// are compared, and quantity and price are still validated.
+function buildEmployeeConfirmedRow(pdfGroupLines, qbGroupLines, edges) {
+  const sortLines = (lines) => [...lines].sort((a, b) => lineSortValue(a) - lineSortValue(b));
+  const pdfSorted = sortLines(pdfGroupLines);
+  const qbSorted = sortLines(qbGroupLines);
+  const first = pdfSorted[0];
   const group = {
-    product_key: pdfLine.normalized.productKey,
-    product_label: pdfLine.normalized.productLabel,
-    item_description: pdfLine.normalized.itemDescription,
-    category: pdfLine.normalized.category,
+    product_key: first.normalized.productKey,
+    product_label: first.normalized.productLabel,
+    item_description: first.normalized.itemDescription,
+    category: first.normalized.category,
   };
-  const pdfAgg = aggregateGroup([pdfLine]);
-  const qbAgg = aggregateGroup([qbLine]);
-  const overridden = identityConflicts(pdfLine, qbLine);
+  const pdfAgg = aggregateGroup(pdfSorted);
+  const qbAgg = aggregateGroup(qbSorted);
+  const seenConflicts = new Set();
+  const overridden = edges
+    .flatMap(({ pdfLine, qbLine }) => identityConflicts(pdfLine, qbLine))
+    .filter((conflict) => {
+      const key = `${conflict.field}|${conflict.pdf_value}|${conflict.qb_value}`;
+
+      if (seenConflicts.has(key)) return false;
+
+      seenConflicts.add(key);
+      return true;
+    });
   const isMatch = pairIsMatch(pdfAgg, qbAgg);
   const base = isMatch ? buildMatchedRow(group, pdfAgg, qbAgg) : buildDiscrepancyRow(group, pdfAgg, qbAgg);
-  const who = entry.review.created_by_email ? ` by ${entry.review.created_by_email}` : '';
-  const scopeText = entry.scope === 'THIS_PO'
-    ? `Confirmed as the same product for this PO${who}.`
-    : `Same product through an approved employee alias (PO ${entry.review.po_number}${who}).`;
+  const reviews = edges.map(({ entry }) => entry.review);
+  const latest = reviews.reduce((current, review) => (
+    !current || String(review.created_at || '') > String(current.created_at || '') ? review : current
+  ), null);
+  const emails = [...new Set(reviews.map((review) => review.created_by_email).filter(Boolean))];
+  const who = emails.length ? ` by ${emails.join(', ')}` : '';
+  const isAlias = edges.every(({ entry }) => entry.scope !== 'THIS_PO');
+  const isGroup = pdfSorted.length > 1 || qbSorted.length > 1;
+  const groupText = isGroup
+    ? ` Linked ${pdfSorted.length} vendor line(s) (${pdfAgg.lineRefs}) with ${qbSorted.length} QuickBooks line(s) (${qbAgg.lineRefs}); quantities and totals are added up.`
+    : '';
+  const scopeText = isAlias
+    ? `Same product through an approved employee alias (PO ${latest.po_number}${who}).`
+    : `Confirmed as the same product for this PO${who}.`;
   const overriddenText = overridden.length
     ? ` Attribute differences overridden by that decision: ${overridden.map((conflict) => `${conflict.field} (Vendor=${conflict.pdf_value}, QuickBooks=${conflict.qb_value})`).join(', ')}.`
     : '';
@@ -3203,28 +3231,89 @@ function buildEmployeeConfirmedRow(pdfLine, qbLine, entry) {
     row: withUnverified({
       ...base,
       match_type: 'EMPLOYEE_CONFIRMED',
-      match_rule: entry.scope === 'THIS_PO' ? 'EMPLOYEE_SAME_PRODUCT_THIS_PO' : 'APPROVED_EMPLOYEE_ALIAS',
+      match_rule: isAlias ? 'APPROVED_EMPLOYEE_ALIAS' : isGroup ? 'EMPLOYEE_SAME_PRODUCT_THIS_PO_GROUP' : 'EMPLOYEE_SAME_PRODUCT_THIS_PO',
       overridden_differences: overridden.length ? overridden : undefined,
-      employee_review: summarizeReview(entry.review),
-      message: isMatch ? `${scopeText}${overriddenText}` : `${base.message} ${scopeText}${overriddenText}`,
-    }, [pdfLine], [qbLine]),
+      employee_review: summarizeReview(latest),
+      employee_links: isGroup
+        ? edges.map(({ pdfLine, qbLine, entry }) => ({ pdf_line: String(pdfLine.line), qb_line: String(qbLine.line), ...summarizeReview(entry.review) }))
+        : undefined,
+      message: isMatch ? `${scopeText}${groupText}${overriddenText}` : `${base.message} ${scopeText}${groupText}${overriddenText}`,
+    }, pdfSorted, qbSorted),
     isMatch,
   };
 }
 
-// Employee "same product" decisions are applied before the automatic comparison. Quantity and
-// price are still validated; each source line is allocated once.
-for (const entry of REVIEW_INDEX.confirmed) {
-  const [pdfKey, qbKey] = entry.pairKey.split('||');
+// Employee "same product" decisions are applied before the automatic comparison.
+// On this PO each decision names a vendor line and a QuickBooks line; decisions that share a line
+// form one group (1 vendor line : N QuickBooks lines, N : 1, or N : M).
+{
   const refMatches = (line, ref) => normalizeReviewRefs(line.line) === normalizeReviewRefs(ref);
-  const pdfCandidates = residualPdf.filter((line) => descriptionKey(line.description) === pdfKey);
-  const qbCandidates = residualQb.filter((line) => descriptionKey(line.description) === qbKey);
-  const pdfLine = pdfCandidates.find((line) => entry.scope === 'THIS_PO' && refMatches(line, entry.review.pdf_line)) || pdfCandidates[0];
-  const qbLine = qbCandidates.find((line) => entry.scope === 'THIS_PO' && refMatches(line, entry.review.qb_line)) || qbCandidates[0];
+  const edges = [];
+  const linkedLines = new Set();
+
+  for (const entry of REVIEW_INDEX.confirmed.filter((candidate) => candidate.scope === 'THIS_PO')) {
+    const [pdfKey, qbKey] = entry.pairKey.split('||');
+    const pdfCandidates = residualPdf.filter((line) => descriptionKey(line.description) === pdfKey);
+    const qbCandidates = residualQb.filter((line) => descriptionKey(line.description) === qbKey);
+    // The named line first; if line numbers changed, a line with the same description not yet linked.
+    const pdfLine = pdfCandidates.find((line) => refMatches(line, entry.review.pdf_line)) ||
+      pdfCandidates.find((line) => !linkedLines.has(line)) || pdfCandidates[0];
+    const qbLine = qbCandidates.find((line) => refMatches(line, entry.review.qb_line)) ||
+      qbCandidates.find((line) => !linkedLines.has(line)) || qbCandidates[0];
+
+    if (!pdfLine || !qbLine) continue;
+    if (edges.some((edge) => edge.pdfLine === pdfLine && edge.qbLine === qbLine)) continue;
+
+    edges.push({ pdfLine, qbLine, entry });
+    linkedLines.add(pdfLine);
+    linkedLines.add(qbLine);
+  }
+
+  const parent = new Map();
+  const find = (line) => {
+    let root = line;
+
+    while (parent.get(root) !== root) root = parent.get(root);
+
+    return root;
+  };
+
+  for (const { pdfLine, qbLine } of edges) {
+    if (!parent.has(pdfLine)) parent.set(pdfLine, pdfLine);
+    if (!parent.has(qbLine)) parent.set(qbLine, qbLine);
+
+    parent.set(find(qbLine), find(pdfLine));
+  }
+
+  const components = new Map();
+
+  for (const edge of edges) {
+    const root = find(edge.pdfLine);
+    const component = components.get(root) || { pdf: new Set(), qb: new Set(), edges: [] };
+
+    component.pdf.add(edge.pdfLine);
+    component.qb.add(edge.qbLine);
+    component.edges.push(edge);
+    components.set(root, component);
+  }
+
+  for (const component of components.values()) {
+    employeeConfirmedRows.push(buildEmployeeConfirmedRow([...component.pdf], [...component.qb], component.edges));
+  }
+
+  residualPdf = residualPdf.filter((line) => !linkedLines.has(line));
+  residualQb = residualQb.filter((line) => !linkedLines.has(line));
+}
+
+// Approved aliases from other POs pair one vendor line with one QuickBooks line; each line once.
+for (const entry of REVIEW_INDEX.confirmed.filter((candidate) => candidate.scope !== 'THIS_PO')) {
+  const [pdfKey, qbKey] = entry.pairKey.split('||');
+  const pdfLine = residualPdf.find((line) => descriptionKey(line.description) === pdfKey);
+  const qbLine = residualQb.find((line) => descriptionKey(line.description) === qbKey);
 
   if (!pdfLine || !qbLine) continue;
 
-  employeeConfirmedRows.push(buildEmployeeConfirmedRow(pdfLine, qbLine, entry));
+  employeeConfirmedRows.push(buildEmployeeConfirmedRow([pdfLine], [qbLine], [{ pdfLine, qbLine, entry }]));
   residualPdf = residualPdf.filter((line) => line !== pdfLine);
   residualQb = residualQb.filter((line) => line !== qbLine);
 }

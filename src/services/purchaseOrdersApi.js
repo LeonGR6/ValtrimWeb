@@ -344,6 +344,23 @@ export const createReconciliationReview = async (review) => {
   return rows[0];
 };
 
+// Several decisions in one insert (all saved or none), e.g. the pairs of one link group.
+export const createReconciliationReviews = async (reviews) => {
+  const rows = await requestSupabase('reconciliation_reviews?select=*', {
+    method: 'POST',
+    headers: {
+      Prefer: 'return=representation',
+    },
+    body: JSON.stringify(reviews),
+  });
+
+  if (!Array.isArray(rows) || rows.length !== reviews.length) {
+    throw new Error('Could not save the review decisions.');
+  }
+
+  return rows;
+};
+
 export const updatePurchaseOrderWorkflowStatus = async (poNumber, workflowStatus) => {
   const filter = encodeURIComponent(String(poNumber));
   const rows = await requestSupabase(`purchase_orders?po_number=eq.${filter}&select=*`, {

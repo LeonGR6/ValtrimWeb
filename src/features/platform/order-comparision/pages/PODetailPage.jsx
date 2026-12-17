@@ -9,15 +9,18 @@ import PONotesPanel from '../components/po-detail/PONotesPanel.jsx';
 import PODetailTable from '../components/po-detail/PODetailTable.jsx';
 import ReviewDecisionModal from '../components/po-detail/ReviewDecisionModal.jsx';
 import {
+  buildLinkReviewPayloads,
   buildReviewKey,
   buildReviewPayload,
   canLinkLines,
+  isSameProductDecision,
   latestReviewsByKey,
   mergeEmployeeLinks,
 } from '../utils/reconciliationReviews.js';
 import { getPersistenceNotifications } from '../utils/reconciliationNotifications.js';
 import {
   createReconciliationReview,
+  createReconciliationReviews,
   fetchCurrentPurchaseOrderPdf,
   fetchReconciliationReviews,
   fetchPurchaseOrderByPoNumber,
@@ -1185,7 +1188,7 @@ export default function PODetailPage() {
     setReviewState((current) => (current.isSaving ? current : closedReviewState));
   };
 
-  const handleSaveReview = async ({ decision, note, line: reviewedLine }) => {
+  const handleSaveReview = async ({ decision, note, line: reviewedLine, pairs = null }) => {
     const line = reviewedLine || reviewState.line;
 
     if (!line) return;
@@ -1193,18 +1196,20 @@ export default function PODetailPage() {
     setReviewState((current) => ({ ...current, error: '', isSaving: true }));
 
     try {
-      const payload = buildReviewPayload({ decision, line, note, order });
-      const saved = await createReconciliationReview(payload);
+      // A link saves one decision per vendor|QuickBooks pair; other reviews save one row.
+      const saved = pairs?.length
+        ? await createReconciliationReviews(buildLinkReviewPayloads({ decision, line, note, order, pairs }))
+        : [await createReconciliationReview(buildReviewPayload({ decision, line, note, order }))];
 
-      setReviews((current) => [saved, ...current]);
+      setReviews((current) => [...saved, ...current]);
       setReviewState(closedReviewState);
-      const isLink = line.linkPending && decision.startsWith('SAME_PRODUCT');
+      const isLink = Boolean(pairs?.length) && isSameProductDecision(decision);
 
       addToast({
         tone: 'success',
         title: isLink ? 'Lines linked' : 'Review saved',
         message: [
-          isLink ? 'The two rows are now shown as one linked row. Reprocess the PO to update the comparison and totals.' : `Decision saved for PO ${poId}.`,
+          isLink ? 'The rows are now shown as one linked row. Reprocess the PO to update the comparison and totals.' : `Decision saved for PO ${poId}.`,
           decision === 'SAME_PRODUCT_PERMANENT' ? 'For other POs it is a proposed rule that needs approval.' : '',
         ].filter(Boolean).join(' '),
       });

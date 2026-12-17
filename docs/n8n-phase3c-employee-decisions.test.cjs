@@ -157,6 +157,85 @@ test('rejected pairs are not combined by aggregation', () => {
   assert.equal(result.matched_lines.length, 0);
 });
 
+// One vendor line (qty 4) that QuickBooks splits by hand into two lines of 2 (PO review case).
+const vendorEntry = '3/0 x 8/0 x 1-3/4" S84800 SS Craftsman Shaker DB HP SSE830103JU1-009833';
+const qbEntryLeft = '3-0 X 8-0 X 1-3/4" THERMATRU SMOOTH STAR 2-PANEL CRAFTSMAN SHAKER S84800 D/B, SI | Hand: L | Qty: 2';
+const qbEntryRight = '3-0 X 8-0 X 1-3/4" THERMATRU SMOOTH STAR 2-PANEL CRAFTSMAN SHAKER S84800 D/B, SI | Hand: R | Qty: 2';
+const linkDecision = (pdfRef, qbRef, pdfDescription, qbDescription, minute = 0) => review({
+  review_key: `${pdfRef}|${qbRef}`,
+  decision: 'SAME_PRODUCT_THIS_PO',
+  pdf_line: pdfRef,
+  qb_line: qbRef,
+  pdf_description: pdfDescription,
+  qb_description: qbDescription,
+  created_at: `2026-12-17T10:0${minute}:00Z`,
+});
+const splitDoor = {
+  pdf: [pdfLine('2', vendorEntry, 4, 484.75)],
+  qb: [qbLine('3', qbEntryLeft, 2, 484.75), qbLine('2', qbEntryRight, 2, 484.75)],
+};
+
+test('one vendor line linked with two QuickBooks lines is compared on the summed quantity', () => {
+  const result = reconcile({
+    ...splitDoor,
+    reviews: [linkDecision('2', '3', vendorEntry, qbEntryLeft), linkDecision('2', '2', vendorEntry, qbEntryRight, 1)],
+  });
+
+  assert.equal(result.discrepancias.length, 0);
+  assert.equal(result.matched_lines.length, 1);
+
+  const row = result.matched_lines[0];
+  assert.equal(row.match_type, 'EMPLOYEE_CONFIRMED');
+  assert.equal(row.match_rule, 'EMPLOYEE_SAME_PRODUCT_THIS_PO_GROUP');
+  assert.equal(row.pdf_line, '2');
+  assert.equal(row.qb_line, '2, 3');
+  assert.equal(row.pdf_qty, 4);
+  assert.equal(row.qb_qty, 4);
+  assert.equal(row.qb_amount, 1939);
+  assert.equal(row.employee_links.length, 2);
+  assert.match(row.message, /Linked 1 vendor line\(s\) \(2\) with 2 QuickBooks line\(s\) \(2, 3\)/);
+
+  const clean = runCodeNode(cleanSource, runCodeNode(applySource, result));
+  assert.equal(clean.matched_lines.length, 1);
+  assert.equal((clean.discrepancias || []).length, 0);
+});
+
+test('with only one of the two links, the quantity difference and the other QB line remain', () => {
+  const result = reconcile({ ...splitDoor, reviews: [linkDecision('2', '3', vendorEntry, qbEntryLeft)] });
+  const types = result.discrepancias.map((row) => row.type).sort();
+
+  assert.deepEqual(types, ['LINE_NOT_FOUND_IN_PDF', 'QTY_MISMATCH']);
+  assert.equal(result.discrepancias.find((row) => row.type === 'QTY_MISMATCH').match_rule, 'EMPLOYEE_SAME_PRODUCT_THIS_PO');
+});
+
+test('two vendor lines linked with one QuickBooks line (the other way)', () => {
+  const vendorLeft = 'S84800 SS Craftsman Shaker DB HP LH';
+  const vendorRight = 'S84800 SS Craftsman Shaker DB HP RH';
+  const qbBoth = '3-0 X 8-0 THERMATRU S84800 D/B, SI | Qty: 4';
+  const result = reconcile({
+    pdf: [pdfLine('5', vendorLeft, 2, 484.75), pdfLine('6', vendorRight, 2, 484.75)],
+    qb: [qbLine('7', qbBoth, 4, 484.75)],
+    reviews: [linkDecision('5', '7', vendorLeft, qbBoth), linkDecision('6', '7', vendorRight, qbBoth, 1)],
+  });
+
+  assert.equal(result.discrepancias.length, 0);
+  assert.equal(result.matched_lines[0].pdf_line, '5, 6');
+  assert.equal(result.matched_lines[0].qb_line, '7');
+});
+
+test('a linked group with different QuickBooks rates is a price discrepancy', () => {
+  const result = reconcile({
+    pdf: splitDoor.pdf,
+    qb: [qbLine('3', qbEntryLeft, 2, 484.75), qbLine('2', qbEntryRight, 2, 490)],
+    reviews: [linkDecision('2', '3', vendorEntry, qbEntryLeft), linkDecision('2', '2', vendorEntry, qbEntryRight, 1)],
+  });
+
+  assert.equal(result.matched_lines.length, 0);
+  assert.equal(result.discrepancias.length, 1);
+  assert.equal(result.discrepancias[0].match_type, 'EMPLOYEE_CONFIRMED');
+  assert.equal(result.discrepancias[0].qb_qty, 4);
+});
+
 let failed = 0;
 
 for (const { name, fn } of tests) {

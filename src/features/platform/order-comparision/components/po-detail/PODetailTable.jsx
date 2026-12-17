@@ -261,6 +261,37 @@ const formatUnverifiedAttribute = (attribute) => {
   return `${label} (only ${source} states ${attribute.value})`;
 };
 
+// QuickBooks side of a row that groups several QuickBooks lines: one block per line.
+function GroupedQbDescription({ line, description }) {
+  const lineNumbers = splitGroupedMeta(line.poLineNumber);
+  const parts = line.qbParts?.length > 1
+    ? line.qbParts
+    : splitGroupedDescription(description, lineNumbers.length).map((itemDescription, index) => ({
+      lineNumber: lineNumbers[index],
+      description: itemDescription,
+      qty: null,
+    }));
+
+  if (parts.length < 2) {
+    return <div>{description}</div>;
+  }
+
+  return (
+    <div className="pdt-grouped-description">
+      {parts.map((part, index) => (
+        <div className="pdt-grouped-item" key={`${line.id ?? 'group'}-qb-${index}`}>
+          <div className="pdt-grouped-item-header">
+            <span>QB Item {index + 1}</span>
+            {part.lineNumber && <span>Line {part.lineNumber}</span>}
+            {part.qty !== null && part.qty !== undefined && part.qty !== '' && <span>Qty {part.qty}</span>}
+          </div>
+          <div>{part.description || '-'}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function DescriptionCell({ line, type }) {
   const description = type === 'pdf'
     ? line.vendorDescription?.description
@@ -279,7 +310,7 @@ function DescriptionCell({ line, type }) {
         type === 'pdf' ? (
           <GroupedPdfDescription line={line} description={description} />
         ) : (
-          <div>{description}</div>
+          <GroupedQbDescription line={line} description={description} />
         )
       ) : (
         <span className="pdt-no-match">{emptyText}</span>
@@ -363,7 +394,7 @@ export default function PODetailTable({
   const canDragLinks = !readOnly && Boolean(onLinkLines) && !bulkSelectionDisabled;
   const hasVendorOnlyRows = lines.some((line) => line.status === 'missing-qb' && isLinkableLine(line));
   const hasQbOnlyRows = lines.some((line) => line.status === 'missing-pdf' && isLinkableLine(line));
-  const showLinkTip = canDragLinks && hasVendorOnlyRows && hasQbOnlyRows;
+  const showLinkTip = canDragLinks && (hasVendorOnlyRows || hasQbOnlyRows);
   const linesById = new Map(lines.map((line) => [String(line.id), line]));
 
   const startLink = (line, mode) => {
@@ -516,6 +547,7 @@ export default function PODetailTable({
       {showLinkTip && (
         <div className="pdt-link-tip">
           Tip: drag a <strong>Missing QB</strong> row onto a <strong>Missing PDF</strong> row (or the other way), or press <strong>Link</strong> on a row and then click the row it matches.
+          {' '}One line can be linked with several lines of the other document: drop each extra line on the <strong>Linked</strong> row (or on a row with a quantity difference) and their quantities and totals are added up.
         </div>
       )}
 
@@ -524,12 +556,16 @@ export default function PODetailTable({
           <span>
             Linking{' '}
             <strong>
-              {linkSource.status === 'missing-qb'
-                ? `vendor line ${linkSource.pdfLineNumber}`
-                : `QB line ${linkSource.poLineNumber}`}
+              {linkSource.status === 'missing-qb' && `vendor line ${linkSource.pdfLineNumber}`}
+              {linkSource.status === 'missing-pdf' && `QB line ${linkSource.poLineNumber}`}
+              {linkSource.status !== 'missing-qb' && linkSource.status !== 'missing-pdf' &&
+                `linked row (vendor ${linkSource.pdfLineNumber ?? '-'} / QB ${linkSource.poLineNumber ?? '-'})`}
             </strong>
             {' '}- {linkMode === 'drag' ? 'drop it on' : 'click'} a highlighted{' '}
-            {linkSource.status === 'missing-qb' ? 'Missing PDF (QuickBooks)' : 'Missing QB (vendor)'} row. Scroll freely; press Esc to cancel.
+            {linkSource.status === 'missing-qb' && 'Missing PDF (QuickBooks) or linked'}
+            {linkSource.status === 'missing-pdf' && 'Missing QB (vendor) or linked'}
+            {linkSource.status !== 'missing-qb' && linkSource.status !== 'missing-pdf' && 'Missing QB or Missing PDF'}
+            {' '}row. Scroll freely; press Esc to cancel.
           </span>
           <button className="pdt-bulk-btn pdt-bulk-btn--secondary" type="button" onClick={cancelLink}>
             Cancel

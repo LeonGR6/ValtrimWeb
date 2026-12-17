@@ -8,8 +8,12 @@ import {
   formatReviewSummary,
   buildLinkedLine,
   canDecideProductIdentity,
+  buildLinkMemberLine,
+  buildLinkReviewPayloads,
   canLinkLines,
+  isLinkableLine,
   isReviewableLine,
+  linkPairsFor,
   latestReviewsByKey,
   linkCandidateScore,
   mergeEmployeeLinks,
@@ -112,12 +116,15 @@ const qbOnly = {
 };
 const section = (id) => ({ id, isSection: true, label: id });
 
-test('only a vendor-only row and a QuickBooks-only row can be linked', () => {
+test('a missing line links with a missing line of the other document or a compared row', () => {
   assert.equal(canLinkLines(vendorOnly, qbOnly), true);
   assert.equal(canLinkLines(qbOnly, vendorOnly), true);
   assert.equal(canLinkLines(vendorOnly, vendorOnly), false);
   assert.equal(canLinkLines(vendorOnly, { ...qbOnly, poLineNumber: '4, 5' }), false);
-  assert.equal(canLinkLines(line, qbOnly), false);
+  // A row the engine compared (here a description issue) can take another line; its own pair is saved too.
+  assert.deepEqual(linkPairsFor(line, qbOnly).map((pair) => pair.key), ['1|4', '1|4']);
+  assert.equal(canLinkLines(line, line), false);
+  assert.equal(canLinkLines({ ...line, status: 'matched' }, qbOnly), false);
 });
 
 test('a linked row combines both sides and compares quantity and price', () => {
@@ -162,4 +169,118 @@ test('link candidates with the same quantity and unit price score highest', () =
   assert.equal(linkCandidateScore(vendorOnly, { ...qbOnly, poQty: 2 }), 1);
   assert.equal(linkCandidateScore(vendorOnly, { ...qbOnly, poQty: 2, poUnitCost: 99 }), 0);
   assert.equal(linkCandidateScore(vendorOnly, vendorOnly), 0);
+});
+
+// The case from PO review: vendor line 2 (qty 4) is one product that QuickBooks splits by hand
+// into lines 3 and 2 (qty 2 each, same rate).
+const vendorDoor = {
+  id: 'pdf-2', status: 'missing-qb', pdfLineNumber: '2', poLineNumber: null, confQty: 4, poQty: null,
+  confUnitCost: 484.75, poUnitCost: null, confTotal: 1939, poTotal: null,
+  vendorDescription: { itemId: 'TFSKC2308DCE', description: '3/0 x 8/0 x 1-3/4" S84800 SS Craftsman Shaker DB HP' },
+  poDescription: null,
+};
+const qbDoorLeft = {
+  id: 'qb-3', status: 'missing-pdf', pdfLineNumber: null, poLineNumber: '3', confQty: null, poQty: 2,
+  confUnitCost: null, poUnitCost: 484.75, confTotal: null, poTotal: 969.5,
+  vendorDescription: { description: null }, poDescription: '3-0 X 8-0 S84800 D/B, SI | Hand: L | Qty: 2',
+};
+const qbDoorRight = { ...qbDoorLeft, id: 'qb-2', poLineNumber: '2', poDescription: '3-0 X 8-0 S84800 D/B, SI | Hand: R | Qty: 2' };
+const linkReviewFor = (id, pdfLine, qbLine, minute = 0) => ({
+  id,
+  review_key: `${pdfLine.pdfLineNumber}|${qbLine.poLineNumber}`,
+  decision: 'SAME_PRODUCT_THIS_PO',
+  created_at: `2026-12-17T10:0${minute}:00Z`,
+  pdf_description: pdfLine.vendorDescription.description,
+  qb_description: qbLine.poDescription,
+});
+const doorLines = [section('missing-qb'), vendorDoor, section('missing-pdf'), qbDoorLeft, qbDoorRight];
+
+test('one vendor line links with two QuickBooks lines and compares the summed quantity', () => {
+  const first = mergeEmployeeLinks(doorLines, latestReviewsByKey([linkReviewFor(1, vendorDoor, qbDoorLeft)]));
+  const linked = first.find((row) => row.status === 'linked');
+
+  assert.equal(linked.issueType, 'Linked by employee - quantity differ');
+  assert.equal(isLinkableLine(linked), true);
+  // The second QB line can be dropped on the linked row; it pairs with the same vendor line.
+  assert.deepEqual(linkPairsFor(qbDoorRight, linked).map((pair) => pair.key), ['2|2']);
+  assert.equal(linkCandidateScore(qbDoorRight, linked), 2);
+  assert.equal(linkCandidateScore(qbDoorRight, vendorDoor), 1);
+
+  const both = mergeEmployeeLinks(doorLines, latestReviewsByKey([
+    linkReviewFor(1, vendorDoor, qbDoorLeft),
+    linkReviewFor(2, vendorDoor, qbDoorRight, 1),
+  ]));
+  const group = both.find((row) => row.status === 'linked');
+
+  assert.deepEqual(both.map((row) => row.id), ['missing-qb', 'linked-2|3,2']);
+  assert.equal(group.poLineNumber, '3, 2');
+  assert.equal(group.confQty, 4);
+  assert.equal(group.poQty, 4);
+  assert.equal(group.poUnitCost, 484.75);
+  assert.equal(group.poTotal, 1939);
+  assert.equal(group.variance, 0);
+  assert.equal(group.issueType, 'Linked by employee (1 vendor line with 2 QB lines)');
+  assert.equal(group.poDescription, `${qbDoorLeft.poDescription} / ${qbDoorRight.poDescription}`);
+  assert.deepEqual(group.qbParts, [
+    { lineNumber: '3', description: qbDoorLeft.poDescription, qty: 2 },
+    { lineNumber: '2', description: qbDoorRight.poDescription, qty: 2 },
+  ]);
+  assert.deepEqual(group.linkMembers.map((member) => member.key).sort(), ['2|2', '2|3']);
+
+  // Undoing one link leaves the other pair linked.
+  const undone = mergeEmployeeLinks(doorLines, latestReviewsByKey([
+    linkReviewFor(1, vendorDoor, qbDoorLeft),
+    linkReviewFor(2, vendorDoor, qbDoorRight, 1),
+    { ...linkReviewFor(3, vendorDoor, qbDoorRight, 2), decision: 'MISSING_INFORMATION' },
+  ]));
+  assert.deepEqual(undone.map((row) => row.id), ['missing-qb', 'linked-2|3', 'missing-pdf', 'qb-2']);
+});
+
+test('two vendor lines link with one QuickBooks line (the other way)', () => {
+  const vendorLeft = { ...vendorDoor, id: 'pdf-5', pdfLineNumber: '5', confQty: 2, confTotal: 969.5, vendorDescription: { description: 'S84800 LH' } };
+  const vendorRight = { ...vendorDoor, id: 'pdf-6', pdfLineNumber: '6', confQty: 2, confTotal: 969.5, vendorDescription: { description: 'S84800 RH' } };
+  const qbPair = { ...qbDoorLeft, id: 'qb-7', poLineNumber: '7', poQty: 4, poTotal: 1939, poDescription: 'S84800 | Qty: 4' };
+  const lines = [vendorLeft, vendorRight, qbPair];
+  const merged = mergeEmployeeLinks(lines, latestReviewsByKey([
+    linkReviewFor(1, vendorLeft, qbPair),
+    linkReviewFor(2, vendorRight, qbPair, 1),
+  ]));
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].pdfLineNumber, '5, 6');
+  assert.equal(merged[0].confQty, 4);
+  assert.equal(merged[0].confUnitCost, 484.75);
+  assert.equal(merged[0].issueType, 'Linked by employee (2 vendor lines with 1 QB line)');
+});
+
+test('a row the engine already joined keeps its links, so another line can be added later', () => {
+  const applied = {
+    id: 'emp-1', status: 'qty-issue', matchType: 'EMPLOYEE_CONFIRMED', pdfLineNumber: '2', poLineNumber: '3',
+    confQty: 4, poQty: 2, confUnitCost: 484.75, poUnitCost: 484.75, confTotal: 1939, poTotal: 969.5,
+    vendorDescription: vendorDoor.vendorDescription, poDescription: qbDoorLeft.poDescription,
+  };
+  const reviews = latestReviewsByKey([linkReviewFor(1, vendorDoor, qbDoorLeft)]);
+  const [row] = mergeEmployeeLinks([applied], reviews);
+
+  assert.deepEqual(row.linkMembers.map((member) => member.key), ['2|3']);
+  assert.deepEqual(linkPairsFor(qbDoorRight, row).map((pair) => pair.key), ['2|2']);
+
+  const member = buildLinkMemberLine(row.linkMembers[0], row);
+  assert.equal(buildReviewKey(member), '2|3');
+  assert.equal(canDecideProductIdentity(member), true);
+});
+
+test('a link is saved as one review per vendor|QuickBooks pair', () => {
+  const payloads = buildLinkReviewPayloads({
+    decision: 'SAME_PRODUCT_THIS_PO',
+    note: 'split by hand',
+    order,
+    pairs: linkPairsFor(line, qbOnly),
+    line: { issueType: 'Linked by employee' },
+  });
+
+  assert.deepEqual(payloads.map((payload) => payload.review_key), ['1|4', '1|4']);
+  assert.equal(payloads[0].qb_description, line.poDescription);
+  assert.equal(payloads[1].qb_description, qbOnly.poDescription);
+  assert.equal(payloads[1].issue_type, 'Linked by employee');
 });
